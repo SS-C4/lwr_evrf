@@ -1,0 +1,3 @@
+[submodule "external/bicycl"]
+	path = external/bicycl
+	url = https://gite.lirmm.fr/crypto/bicycl.git
