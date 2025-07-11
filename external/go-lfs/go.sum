@@ -1,0 +1,6 @@
+github.com/txaty/go-bigcomplex v0.2.0 h1:HF/ziBZyLuc5AwbWvCZVDoURCEkhHpNiA2nJ64y0yE8=
+github.com/txaty/go-bigcomplex v0.2.0/go.mod h1:BeG0DKWqvGjDPS8kv7biI8Ir1OPRU9gOx5wWndCDwfM=
+github.com/txaty/lfs v0.1.0 h1:tsKO+By5kt7GbUhk/9V/FvG4pXZ8hwzTWSaBq3O6tOk=
+github.com/txaty/lfs v0.1.0/go.mod h1:FscOajLkw0IGrPptzrVVUDCMCrjwZwcg8o7v8+WHzSM=
+lukechampine.com/frand v1.5.1 h1:fg0eRtdmGFIxhP5zQJzM1lFDbD6CUfu/f+7WgAZd5/w=
+lukechampine.com/frand v1.5.1/go.mod h1:4VstaWc2plN4Mjr10chUD46RAVGWhpkZ5Nja8+Azp0Q=
