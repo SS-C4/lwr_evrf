@@ -1,6 +1,10 @@
-#include <iostream>
-#include "src/ops.hpp"
+#include "incl.cpp"
+#include "tests.cpp"
 
-int main(int, char**){
-    std::cout << "Hello, from lwr_evrf!\n";
+int main(int argc, char* argv[]){
+	// Run all tests/benchs
+	main_test_func();
+	main_bench_func();
+
+	// Run the eVRF
 }

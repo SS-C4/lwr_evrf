@@ -19,6 +19,9 @@ find_package(OpenSSL REQUIRED)
 # 3. BICYCL
 add_subdirectory(external/bicycl)
 
+# 4. OpenMP
+find_package(OpenMP REQUIRED)
+
 # 4. Source files
 set(SOURCES
     main.cpp
@@ -38,6 +41,7 @@ target_link_libraries(lwr_evrf PRIVATE
     OpenSSL::SSL
     OpenSSL::Crypto
     bicycl
+    OpenMP::OpenMP_CXX
     ${CMAKE_CURRENT_SOURCE_DIR}/external/go-lfs/lfs_wrapper.a
 )
 

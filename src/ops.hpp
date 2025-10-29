@@ -25,6 +25,24 @@ namespace BICYCL
         const QFI *tab1,
         const QFI *tab2);
 
+    void msm_precomp(
+        ClassGroup &C,
+        QFI *tab,
+        const QFI *P,
+        const size_t len,
+        const size_t rbits,
+        const size_t c);
+
+    void msm_pipp(
+        ClassGroup &C,
+        QFI &res,
+        const size_t len,
+        const QFI *P,
+        const Mpz *a,
+        const size_t rbits,
+        const size_t c,
+        const QFI *tab);
+
 } // namespace BICYCL
 
 #include "ops.inl"

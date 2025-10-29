@@ -137,4 +137,66 @@ namespace BICYCL
 
         return lhs == rhs;
     }
+
+    // PoLink
+    inline
+    PoLinkProof::PoLinkProof(const ClassGroup &C, const QFI &g, const OpenSSL::ECGroup &EC) 
+        : C(C), gc(g), wec(EC), Aec(EC)
+    {
+        C.class_number_bound();
+    }
+
+    inline
+    void PoLinkProof::prove(RandGen &randgen, const Mpz &x, const QFI &wc, const OpenSSL::ECGroup &EC, const OpenSSL::ECPoint &wec) {
+        this->x = x;
+        this->wc = wc;
+        this->wec = wec;
+
+        this->k = randgen.random_mpz(zk_bound(C));
+        C.nupow(Ac, gc, k);
+        EC.scal_mul_gen(Aec, OpenSSL::BN(k));
+
+        OpenSSL::ECPointGroupCRefPair wec_for_hash(wec, EC);
+        OpenSSL::ECPointGroupCRefPair Aec_for_hash(Aec, EC);
+        Mpz l = hash_to_prime(Ac, Aec_for_hash, wc, wec_for_hash);
+        Mpz::mul(l, l, EC.order());
+        Mpz c = hash(l);
+
+        Mpz q,r;
+        Mpz s = k;
+        Mpz::addmul(s, x, c);
+
+        Mpz::fdiv_qr(q, r, s, l);
+        C.nupow(Qc, gc, q);
+        this->r = r;
+    }
+
+    inline
+    bool PoLinkProof::verify(const OpenSSL::ECGroup &EC) {
+        OpenSSL::ECPointGroupCRefPair wec_for_hash(wec, EC);
+        OpenSSL::ECPointGroupCRefPair Aec_for_hash(Aec, EC);
+        Mpz l = hash_to_prime(Ac, Aec_for_hash, wc, wec_for_hash);
+        Mpz::mul(l, l, EC.order());
+        Mpz c = hash(l);
+
+        // CL check
+        QFI lhs, rhs;
+        C.nupow(lhs, wc, c);
+        C.nucomp(lhs, lhs, Ac);
+
+        QFI Qql, gr;
+        C.nupow(Qql, Qc, l);
+        C.nupow(gr, gc, r);
+        C.nucomp(rhs, Qql, gr);
+
+        // EC check
+        OpenSSL::ECPoint lhs_ec(EC), rhs_ec(EC);
+        Mpz rmodq = r;
+        Mpz::mod(rmodq, r, EC.order());
+        EC.scal_mul_gen(lhs_ec, OpenSSL::BN(rmodq));
+        EC.scal_mul(rhs_ec, OpenSSL::BN(c), wec);
+        EC.ec_add(rhs_ec, rhs_ec, Aec);
+
+        return lhs == rhs && EC.ec_point_eq(lhs_ec, rhs_ec);
+    }
 }

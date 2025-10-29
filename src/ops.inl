@@ -1,12 +1,13 @@
 #include "ops.hpp"
 #include <omp.h>
 
-#define TABLE_W 10
-
 namespace BICYCL
 {
+    size_t TABLE_W = 10;
 
     // Two table precomputation for NUPOW
+    // Algorithm 3.45 in Guide to Elliptic Curve Cryptography, Hankerson, Menezes, Vanstone
+    // Note: tab1 and tab2 must be allocated with size 2^TABLE_W
     inline void nupow_precomp(
         ClassGroup &C,
         QFI *tab1,
@@ -98,6 +99,97 @@ namespace BICYCL
                 C.nucomp(r, r, r_updates);
             }
         }
+    }
+
+    // Optimized Pippenger bucketing method with precomputation
+    // Note: tab must be allocated with size len * ceil(log_q(r))
+    inline void msm_precomp(
+        ClassGroup &C,
+        QFI *tab,
+        const QFI *P,
+        const size_t len,
+        const size_t rbits,
+        const size_t c)
+    {
+        // Compute q^j P_i for j=0,...,h-1 and i=0,...,len-1
+        size_t q = (1UL << c);
+        size_t h = (size_t)ceil(rbits / log2(q));
+
+#pragma omp parallel for
+        for (size_t i = 0; i < len; i++)
+        {
+            tab[i * h] = P[i];
+            for (size_t j = 1; j < h; j++)
+            {
+                C.nupow(tab[i * h + j], tab[i * h + j - 1], Mpz(q));
+            }
+        }
+    }
+
+    inline void msm_pipp(
+        ClassGroup &C,
+        QFI &res,
+        const size_t len,
+        const QFI *P,
+        const Mpz *a,
+        const size_t rbits,
+        const size_t c,
+        const QFI *tab)
+    {
+        size_t q = (1UL << c);
+        size_t h = (size_t)ceil(rbits / log2(q));
+
+        // Step 1: Partition scalars into base-q digits
+        Mpz a_digits[len * h];
+#pragma omp parallel for
+        for (size_t i = 0; i < len; i++)
+        {
+            Mpz running_a = a[i];
+            for (size_t j = 0; j < h; j++)
+            {
+                Mpz::mod2k(a_digits[i * h + j], running_a, c);
+                Mpz::divby2k(running_a, running_a, c);
+            }
+        }
+
+        // Step 2: Initialize buckets S_1 ... S_{q-1}
+        std::vector<QFI> buckets(q);
+        for (size_t k = 0; k < q; k++)
+            buckets[k] = C.one(); // identity element
+
+        // Step 3.1: Sort precomputed points into buckets by corresponding digit
+        std::vector<std::vector<size_t>> bucket_indices(q);
+        for (size_t i = 0; i < len; i++)
+        {
+            for (size_t j = 0; j < h; j++)
+            {
+                size_t digit = a_digits[i * h + j].extract_bits(c, c+1);
+                if (digit != 0)
+                    bucket_indices[digit].push_back(i * h + j);
+            }
+        }
+
+#pragma omp parallel for
+        for (size_t k = 1; k < q; k++)
+        {
+            for (size_t idx : bucket_indices[k])
+            {
+                C.nucomp(buckets[k], buckets[k], tab[idx]);
+            }
+        }
+
+        // Step 4: Subsum accumulation Algorithm 1
+        QFI tmp = C.one();
+        QFI tmp1 = C.one();
+        for (size_t i = q - 1; i >= 1; i--)
+        {
+            C.nucomp(tmp, tmp, buckets[i]);
+            C.nucomp(tmp1, tmp1, tmp);
+            if (i == 1)
+                break; // to avoid unsigned wraparound
+        }
+
+        res = tmp1;
     }
 
 } // namespace BICYCL

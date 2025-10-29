@@ -40,13 +40,23 @@ namespace BICYCL
         bool verify();
     };
 
+    //
+    // ZKQuad
+    class ZKQuadProof
+    {
+    protected:
+        ClassGroup C;
+        QFI* gen;
+
+        
+    };
+
     // wc = gc^x and wec = gec^(x mod ord) for CL and EC and proof is ZK
     // PoLink
     class PoLinkProof
     {
     protected:
         ClassGroup C;
-        OpenSSL::ECGroup EC;
         QFI gc;
     
         Mpz x, k, r;
@@ -55,8 +65,8 @@ namespace BICYCL
 
     public:
         PoLinkProof(const ClassGroup &C, const QFI &gc, const OpenSSL::ECGroup &EC);
-        void prove(RandGen &randgen, const Mpz &x, const QFI &wc, const OpenSSL::ECPoint &wec);
-        bool verify();
+        void prove(RandGen &randgen, const Mpz &x, const QFI &wc, const OpenSSL::ECGroup &EC, const OpenSSL::ECPoint &wec);
+        bool verify(const OpenSSL::ECGroup &EC);
     };
 }
 
