@@ -139,7 +139,7 @@ namespace BICYCL
         size_t q = (1UL << c);
         size_t h = (size_t)ceil(rbits / log2(q));
 
-        // Step 1: Partition scalars into base-q digits
+        // Partition scalars into base-q digits
         Mpz a_digits[len * h];
 #pragma omp parallel for
         for (size_t i = 0; i < len; i++)
@@ -152,18 +152,17 @@ namespace BICYCL
             }
         }
 
-        // Step 2: Initialize buckets S_1 ... S_{q-1}
         std::vector<QFI> buckets(q);
         for (size_t k = 0; k < q; k++)
             buckets[k] = C.one(); // identity element
 
-        // Step 3.1: Sort precomputed points into buckets by corresponding digit
+        // Sort precomputed points into buckets by corresponding digit
         std::vector<std::vector<size_t>> bucket_indices(q);
         for (size_t i = 0; i < len; i++)
         {
             for (size_t j = 0; j < h; j++)
             {
-                size_t digit = a_digits[i * h + j].extract_bits(c, c+1);
+                size_t digit = a_digits[i * h + j].extract_bits(c, c + 1);
                 if (digit != 0)
                     bucket_indices[digit].push_back(i * h + j);
             }
@@ -178,15 +177,13 @@ namespace BICYCL
             }
         }
 
-        // Step 4: Subsum accumulation Algorithm 1
+        // Subsum accumulation Algorithm 1
         QFI tmp = C.one();
         QFI tmp1 = C.one();
         for (size_t i = q - 1; i >= 1; i--)
         {
             C.nucomp(tmp, tmp, buckets[i]);
             C.nucomp(tmp1, tmp1, tmp);
-            if (i == 1)
-                break; // to avoid unsigned wraparound
         }
 
         res = tmp1;

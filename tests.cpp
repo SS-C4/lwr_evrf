@@ -7,7 +7,7 @@ BICYCL::ClassGroup sample_group(long seed) {
     BICYCL::RandGen randgen;
 	randgen.set_seed(BICYCL::Mpz(seed));
 
-    size_t disc_bitlength = 3072u;
+	size_t disc_bitlength = 3072u;
     BICYCL::Mpz disc;
 
     while (true)
@@ -90,8 +90,41 @@ void bench_nupow_precomp(long seed, size_t bitlen, size_t niter = 1000) {
 	std::cout << "nupow_precomp time per op: " << diff.count() / niter << " s\n";
 }
 
-// Benchmark msm_pipp
-void bench_msm_pipp(long seed, size_t npoints = 8, size_t bitlen = 128) {
+// Benchmark BICYCL MSM
+void bench_msm_bicycl(long seed, size_t npoints = 8, size_t bitlen = 128) {
+	BICYCL::ClassGroup Cl = sample_group(seed);
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+
+	// Generate random base points
+	std::vector<BICYCL::QFI> P(npoints);
+	for (size_t i = 0; i < npoints; i++) {
+		BICYCL::Mpz prime;
+		while (true) {
+			prime = randgen.random_prime(64);
+			int kronecker = Cl.discriminant().kronecker(prime);
+			if (kronecker == 1)
+				break;
+		}
+		P[i] = Cl.primeform(prime);
+	}
+
+	// Random scalars
+	std::vector<BICYCL::Mpz> a(npoints);
+	for (size_t i = 0; i < npoints; i++)
+		a[i] = randgen.random_mpz_2exp(bitlen);
+
+	// Benchmark MSM
+	BICYCL::QFI msm_res;
+	auto start = std::chrono::high_resolution_clock::now();
+	Cl.nupow(msm_res, P, a, 7);
+	auto end = std::chrono::high_resolution_clock::now();
+	std::chrono::duration<double> diff = end - start;
+	std::cout << "BICYCL MSM time: " << diff.count() << " s\n";
+}
+
+// Benchmark msm_pipp_precomp
+void bench_msm_pipp_precomp(long seed, size_t npoints = 8, size_t bitlen = 128) {
     BICYCL::ClassGroup Cl = sample_group(seed);
     BICYCL::RandGen randgen;
     randgen.set_seed(BICYCL::Mpz(seed + 1));
@@ -116,7 +149,7 @@ void bench_msm_pipp(long seed, size_t npoints = 8, size_t bitlen = 128) {
         a[i] = randgen.random_mpz_2exp(bitlen);
 
     // MSM parameters
-    size_t c = 8; // window size (can be tuned)
+    size_t c = 12; // window size (can be tuned)
     size_t q = (1UL << c);
     size_t h = (size_t)ceil(bitlen / log2(q));
 
@@ -140,7 +173,7 @@ void bench_msm_pipp(long seed, size_t npoints = 8, size_t bitlen = 128) {
 // Testing and benchmarking functions
 // --------------------------------------------------------------
 void main_test_func(){
-    std::cout << "Testing sample_group()...\n";
+    std::cout << "Testing sample_group()...TODO\n";
     BICYCL::ClassGroup Cl = sample_group(42);
 }
 
@@ -148,6 +181,7 @@ void main_bench_func(){
 	std::cout << "Benchmarking...\n";
 	bench_nudupl(42);
 	bench_nupow_bicycl(42, 256);
-	bench_nupow_precomp(42, 256);
-	bench_msm_pipp(42, 1000, 256);
+	bench_nupow_precomp(42, 400);
+	bench_msm_bicycl(42, 1000, 256);
+	bench_msm_pipp_precomp(42, 7000, 350);
 }

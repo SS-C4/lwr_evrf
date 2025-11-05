@@ -3,7 +3,7 @@
 
 #include "bicycl.hpp"
 
-namespace BICYCL 
+namespace BICYCL
 {
     // w = u^x and x is public
     // If u is not set, w = g^x
@@ -40,15 +40,21 @@ namespace BICYCL
         bool verify();
     };
 
-    //
+    // w = g1^x1 * g2^x2 * ... and sum_{i,j} a_i x_i x_j = 0 and proof is ZK
     // ZKQuad
     class ZKQuadProof
     {
     protected:
         ClassGroup C;
-        QFI* gen;
+        std::vector<QFI> gen;
+        std::vector<Mpz> x, k, r;
+        std::vector<std::pair<size_t, size_t>> a;
+        QFI w, A, Y, B, Q, Qy;
 
-        
+    public:
+        ZKQuadProof(const ClassGroup &C, const std::vector<QFI> &gen);
+        void prove(RandGen &randgen, const std::vector<Mpz> &x, const QFI &w, const std::vector<std::pair<size_t, size_t>> &a);
+        bool verify();
     };
 
     // wc = gc^x and wec = gec^(x mod ord) for CL and EC and proof is ZK
@@ -58,15 +64,15 @@ namespace BICYCL
     protected:
         ClassGroup C;
         QFI gc;
-    
+
         Mpz x, k, r;
         QFI wc, Ac, Qc;
-        OpenSSL::ECPoint wec, Aec;
+        ECPoint wec, Aec;
 
     public:
-        PoLinkProof(const ClassGroup &C, const QFI &gc, const OpenSSL::ECGroup &EC);
-        void prove(RandGen &randgen, const Mpz &x, const QFI &wc, const OpenSSL::ECGroup &EC, const OpenSSL::ECPoint &wec);
-        bool verify(const OpenSSL::ECGroup &EC);
+        PoLinkProof(const ClassGroup &C, const QFI &gc, const ECGroup &EC);
+        void prove(RandGen &randgen, const Mpz &x, const QFI &wc, const ECGroup &EC, const ECPoint &wec);
+        bool verify(const ECGroup &EC);
     };
 }
 

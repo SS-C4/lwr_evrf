@@ -4,9 +4,9 @@ namespace BICYCL
 {
     // HashToPrime
     template <typename... Args>
-    inline
-    Mpz hash_to_prime(Args &...args) {
-        OpenSSL::HashAlgo hash (NID_sha3_256);
+    inline Mpz hash_to_prime(Args &...args)
+    {
+        OpenSSL::HashAlgo hash(NID_sha3_256);
         OpenSSL::HashAlgo::Digest digest = hash(args...);
 
         Mpz p(digest);
@@ -16,55 +16,55 @@ namespace BICYCL
 
     // Hash
     template <typename... Args>
-    inline
-    Mpz hash(Args &...args) {
-        OpenSSL::HashAlgo hash (NID_sha3_256);
+    inline Mpz hash(Args &...args)
+    {
+        OpenSSL::HashAlgo hash(NID_sha3_256);
         OpenSSL::HashAlgo::Digest digest = hash(args...);
 
         return Mpz(digest);
     }
 
     // ZKbound
-    inline
-    Mpz zk_bound(const ClassGroup &C) {
+    inline Mpz zk_bound(const ClassGroup &C)
+    {
         Mpz b = C.class_number_bound();
         Mpz::mulby2k(b, b, 256);
         return b;
     }
 
     // PoE
-    inline
-    PoEProof::PoEProof(const ClassGroup &C, const QFI &gen) : C(C), gen(gen) { }
+    inline PoEProof::PoEProof(const ClassGroup &C, const QFI &gen) : C(C), gen(gen) {}
 
-    inline
-    void PoEProof::prove(const Mpz &x, const QFI &w) {
+    inline void PoEProof::prove(const Mpz &x, const QFI &w)
+    {
         this->x = x;
         this->w = w;
 
         Mpz l = hash_to_prime(x, w);
-        
-        Mpz q,r;
+
+        Mpz q, r;
         Mpz::fdiv_qr(q, r, x, l);
         C.nupow(Q, gen, q);
     }
 
-    inline
-    void PoEProof::prove(const Mpz &x, const QFI &u, const QFI &w) {
+    inline void PoEProof::prove(const Mpz &x, const QFI &u, const QFI &w)
+    {
         this->x = x;
         this->u = u;
         this->w = w;
 
         Mpz l = hash_to_prime(x, u, w);
-        
-        Mpz q,r;
+
+        Mpz q, r;
         Mpz::fdiv_qr(q, r, x, l);
         C.nupow(Q, u, q);
     }
 
-    inline
-    bool PoEProof::verify() {
+    inline bool PoEProof::verify()
+    {
         QFI lhs, rhs;
-        if (u == QFI()) {
+        if (u == QFI())
+        {
             Mpz l = hash_to_prime(x, w);
 
             Mpz r;
@@ -78,7 +78,8 @@ namespace BICYCL
             C.nucomp(rhs, Ql, gr);
         }
 
-        else {
+        else
+        {
             Mpz l = hash_to_prime(x, u, w);
 
             Mpz r;
@@ -91,18 +92,19 @@ namespace BICYCL
             lhs = w;
             C.nucomp(rhs, Ql, ur);
         }
-        
+
         return lhs == rhs;
     }
 
     // ZkPoKRep
-    inline
-    ZKPoKRePProof::ZKPoKRePProof(const ClassGroup &C, const QFI &gen) : C(C), gen(gen) {
+    inline ZKPoKRePProof::ZKPoKRePProof(const ClassGroup &C, const QFI &gen) : C(C), gen(gen)
+    {
         C.class_number_bound();
-     }
+    }
 
-    inline
-    void ZKPoKRePProof::prove(RandGen &randgen, const Mpz &x, const QFI &w) {
+    // For one element
+    inline void ZKPoKRePProof::prove(RandGen &randgen, const Mpz &x, const QFI &w)
+    {
         this->x = x;
         this->w = w;
 
@@ -112,7 +114,7 @@ namespace BICYCL
         Mpz l = hash_to_prime(A, w);
         Mpz c = hash(l);
 
-        Mpz q,r;
+        Mpz q, r;
         Mpz s = k;
         Mpz::addmul(s, x, c);
 
@@ -121,8 +123,8 @@ namespace BICYCL
         this->r = r;
     }
 
-    inline
-    bool ZKPoKRePProof::verify() {
+    inline bool ZKPoKRePProof::verify()
+    {
         Mpz l = hash_to_prime(A, w);
         Mpz c = hash(l);
 
@@ -138,31 +140,152 @@ namespace BICYCL
         return lhs == rhs;
     }
 
+    // ZKQuad
+    inline ZKQuadProof::ZKQuadProof(const ClassGroup &C, const std::vector<QFI> &gen) : C(C), gen(gen)
+    {
+        C.class_number_bound();
+        size_t n = gen.size() - 1;
+        if (n == 0)
+        {
+            throw std::invalid_argument("ZKQuadProof::ZKQuadProof: gen size should be at least 2");
+        }
+        k.resize(n);
+        r.resize(n + 1);
+    }
+
+    inline void ZKQuadProof::prove(RandGen &randgen, const std::vector<Mpz> &x, const QFI &w, const std::vector<std::pair<size_t, size_t>> &a)
+    {
+        this->x = x;
+        this->w = w;
+        this->a = a;
+
+        size_t n = gen.size() - 1;
+        if (x.size() != n)
+        {
+            throw std::invalid_argument("ZKQuadProof::prove: x size should be gen.size() - 1");
+        }
+
+        // Compute A
+        A = C.one();
+        for (size_t i = 0; i < n; ++i)
+        {
+            k[i] = randgen.random_mpz(zk_bound(C));
+            QFI tmp;
+            C.nupow(tmp, gen[i], k[i]);
+            C.nucomp(A, A, tmp);
+        }
+
+        // Compute x_n = sum_{i,j} a_{i,j} (x_i k_j + x_j k_i)
+        // Compute k_n = sum_{i,j} a_{i,j} k_i k_j
+        Mpz x_n(0ul), k_n(0ul);
+        for (auto &pair : a)
+        {
+            size_t i = pair.first;
+            size_t j = pair.second;
+            Mpz term1, term2;
+            Mpz::mul(term1, x[i], k[j]);
+            Mpz::mul(term2, x[j], k[i]);
+            Mpz::add(x_n, x_n, term1);
+            Mpz::add(x_n, x_n, term2);
+
+            Mpz term3;
+            Mpz::mul(term3, k[i], k[j]);
+            Mpz::add(k_n, k_n, term3);
+        }
+
+        // Compute Y, B
+        C.nupow(Y, gen[n], x_n);
+        C.nupow(B, gen[n], k_n);
+
+        // Compute l, c
+        Mpz l = hash_to_prime(A, w, Y, B);
+        Mpz c = hash(l);
+
+        // Compute Q_i, r_i
+        Q = C.one();
+        for (size_t i = 0; i < n; ++i)
+        {
+            Mpz q_i, r_i;
+            Mpz s = k[i];
+            Mpz::addmul(s, x[i], c);
+
+            Mpz::fdiv_qr(q_i, r_i, s, l);
+            QFI Qi;
+            C.nupow(Qi, gen[i], q_i);
+            C.nucomp(Q, Q, Qi);
+            r[i] = r_i;
+        }
+
+        // Compute Qy
+        Mpz q_n, r_n;
+        Mpz s_n = k_n;
+        Mpz::addmul(s_n, x_n, c);
+        Mpz::fdiv_qr(q_n, r_n, s_n, l);
+        C.nupow(Qy, gen[n], q_n);
+        r[n] = r_n;
+    }
+
+    inline bool ZKQuadProof::verify()
+    {
+        size_t n = gen.size() - 1;
+
+        Mpz l = hash_to_prime(A, w, Y, B);
+        Mpz c = hash(l);
+
+        // Check Aw^c == Q^l * prod_i gen_i^{r_i}
+        QFI lhs, rhs;
+        C.nupow(lhs, w, c);
+        C.nucomp(lhs, lhs, A);
+
+        QFI Ql, gr;
+        C.nupow(Ql, Q, l);
+        rhs = Ql;
+        for (size_t i = 0; i < n; ++i)
+        {
+            QFI gri;
+            C.nupow(gri, gen[i], r[i]);
+            C.nucomp(rhs, rhs, gri);
+        }
+        bool first_check = (lhs == rhs);
+
+        // Check BY^c == Qy^l * gen_n^{r_n}
+        QFI lhs2, rhs2;
+        C.nupow(lhs2, Y, c);
+        C.nucomp(lhs2, lhs2, B);
+
+        QFI Qyl, grn;
+        C.nupow(Qyl, Qy, l);
+        C.nupow(grn, gen[n], r[n]);
+        C.nucomp(rhs2, Qyl, grn);
+        bool second_check = (lhs2 == rhs2);
+
+        return first_check && second_check;
+    }
+
     // PoLink
-    inline
-    PoLinkProof::PoLinkProof(const ClassGroup &C, const QFI &g, const OpenSSL::ECGroup &EC) 
+    inline PoLinkProof::PoLinkProof(const ClassGroup &C, const QFI &g, const ECGroup &EC)
         : C(C), gc(g), wec(EC), Aec(EC)
     {
         C.class_number_bound();
     }
 
-    inline
-    void PoLinkProof::prove(RandGen &randgen, const Mpz &x, const QFI &wc, const OpenSSL::ECGroup &EC, const OpenSSL::ECPoint &wec) {
+    inline void PoLinkProof::prove(RandGen &randgen, const Mpz &x, const QFI &wc, const ECGroup &EC, const ECPoint &wec)
+    {
         this->x = x;
         this->wc = wc;
         this->wec = wec;
 
         this->k = randgen.random_mpz(zk_bound(C));
         C.nupow(Ac, gc, k);
-        EC.scal_mul_gen(Aec, OpenSSL::BN(k));
+        EC.scal_mul_gen(Aec, BN(k));
 
-        OpenSSL::ECPointGroupCRefPair wec_for_hash(wec, EC);
-        OpenSSL::ECPointGroupCRefPair Aec_for_hash(Aec, EC);
+        ECPointGroupCRefPair wec_for_hash(wec, EC);
+        ECPointGroupCRefPair Aec_for_hash(Aec, EC);
         Mpz l = hash_to_prime(Ac, Aec_for_hash, wc, wec_for_hash);
         Mpz::mul(l, l, EC.order());
         Mpz c = hash(l);
 
-        Mpz q,r;
+        Mpz q, r;
         Mpz s = k;
         Mpz::addmul(s, x, c);
 
@@ -171,10 +294,10 @@ namespace BICYCL
         this->r = r;
     }
 
-    inline
-    bool PoLinkProof::verify(const OpenSSL::ECGroup &EC) {
-        OpenSSL::ECPointGroupCRefPair wec_for_hash(wec, EC);
-        OpenSSL::ECPointGroupCRefPair Aec_for_hash(Aec, EC);
+    inline bool PoLinkProof::verify(const ECGroup &EC)
+    {
+        ECPointGroupCRefPair wec_for_hash(wec, EC);
+        ECPointGroupCRefPair Aec_for_hash(Aec, EC);
         Mpz l = hash_to_prime(Ac, Aec_for_hash, wc, wec_for_hash);
         Mpz::mul(l, l, EC.order());
         Mpz c = hash(l);
@@ -190,11 +313,11 @@ namespace BICYCL
         C.nucomp(rhs, Qql, gr);
 
         // EC check
-        OpenSSL::ECPoint lhs_ec(EC), rhs_ec(EC);
+        ECPoint lhs_ec(EC), rhs_ec(EC);
         Mpz rmodq = r;
         Mpz::mod(rmodq, r, EC.order());
-        EC.scal_mul_gen(lhs_ec, OpenSSL::BN(rmodq));
-        EC.scal_mul(rhs_ec, OpenSSL::BN(c), wec);
+        EC.scal_mul_gen(lhs_ec, BN(rmodq));
+        EC.scal_mul(rhs_ec, BN(c), wec);
         EC.ec_add(rhs_ec, rhs_ec, Aec);
 
         return lhs == rhs && EC.ec_point_eq(lhs_ec, rhs_ec);
