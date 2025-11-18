@@ -322,4 +322,37 @@ namespace BICYCL
 
         return lhs == rhs && EC.ec_point_eq(lhs_ec, rhs_ec);
     }
+
+    // SchnorrEC
+    inline void SchnorrECProof::prove(RandGen &randgen, const Mpz &x, const ECGroup &EC, const ECPoint &wec)
+    {
+        this->x = x;
+        this->wec = wec;
+        this->k = randgen.random_mpz(EC.order());
+        EC.scal_mul_gen(Aec, BN(k));
+
+        ECPointGroupCRefPair wec_for_hash(wec, EC);
+        ECPointGroupCRefPair Aec_for_hash(Aec, EC);
+        Mpz c = hash(Aec_for_hash, wec_for_hash);
+
+        Mpz::mul(r, x, c);
+        Mpz::add(r, r, k);
+        Mpz::mod(r, r, EC.order());
+
+        this->r = r;
+    }
+
+    inline bool SchnorrECProof::verify(const ECGroup &EC)
+    {
+        ECPointGroupCRefPair wec_for_hash(wec, EC);
+        ECPointGroupCRefPair Aec_for_hash(Aec, EC);
+        Mpz c = hash(Aec_for_hash, wec_for_hash);
+
+        ECPoint lhs_ec(EC), rhs_ec(EC);
+        EC.scal_mul_gen(lhs_ec, BN(r));
+        EC.scal_mul(rhs_ec, BN(c), wec);
+        EC.ec_add(rhs_ec, rhs_ec, Aec);
+
+        return EC.ec_point_eq(lhs_ec, rhs_ec);
+    }
 }

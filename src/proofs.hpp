@@ -74,6 +74,21 @@ namespace BICYCL
         void prove(RandGen &randgen, const Mpz &x, const QFI &wc, const ECGroup &EC, const ECPoint &wec);
         bool verify(const ECGroup &EC);
     };
+
+    // wec = gec^x for EC and proof is ZK
+    // SchnorrEC
+    class SchnorrECProof
+    {
+    protected:
+        ECGroup EC;
+
+        Mpz x, k, r;
+        ECPoint wec, Aec;
+
+    public:
+        void prove(RandGen &randgen, const Mpz &x, const ECGroup &EC, const ECPoint &wec);
+        bool verify(const ECGroup &EC);
+    };
 }
 
 #include "proofs.inl"
