@@ -17,8 +17,11 @@ namespace BICYCL
         Mpz x;
         QFI u, w, Q;
 
+        QFI *tab1, *tab2; // for nupow with precomputation
+        size_t max_bitlen; // for nupow with precomputation
+
     public:
-        PoEProof(const ClassGroup &C, const QFI &gen);
+        PoEProof(const ClassGroup &C, const QFI &gen, const size_t max_bitlen);
         void prove(const Mpz &x, const QFI &w);
         void prove(const Mpz &x, const QFI &u, const QFI &w);
         bool verify();
@@ -34,8 +37,11 @@ namespace BICYCL
         Mpz x, k, r;
         QFI w, A, Q;
 
+        QFI *tab1, *tab2; // for nupow with precomputation
+        size_t max_bitlen; // for nupow with precomputation
+
     public:
-        ZKPoKRePProof(const ClassGroup &C, const QFI &gen);
+        ZKPoKRePProof(const ClassGroup &C, const QFI &gen, const size_t max_bitlen);
         void prove(RandGen &randgen, const Mpz &x, const QFI &w);
         bool verify();
     };
@@ -48,12 +54,15 @@ namespace BICYCL
         ClassGroup C;
         std::vector<QFI> gen;
         std::vector<Mpz> x, k, r;
-        std::vector<std::pair<size_t, size_t>> a;
+        std::vector<std::tuple<size_t, size_t, Mpz>> a;
         QFI w, A, Y, B, Q, Qy;
 
+        std::vector<QFI*> tab1, tab2; // for nupow with precomputation
+        std::vector<size_t> max_bitlen; // for nupow with precomputation
+
     public:
-        ZKQuadProof(const ClassGroup &C, const std::vector<QFI> &gen);
-        void prove(RandGen &randgen, const std::vector<Mpz> &x, const QFI &w, const std::vector<std::pair<size_t, size_t>> &a);
+        ZKQuadProof(const ClassGroup &C, const std::vector<QFI> &gen, const std::vector<size_t> &max_bitlen);
+        void prove(RandGen &randgen, const std::vector<Mpz> &x, const QFI &w, const std::vector<std::tuple<size_t, size_t, Mpz>> &a);
         bool verify();
     };
 
@@ -69,8 +78,11 @@ namespace BICYCL
         QFI wc, Ac, Qc;
         ECPoint wec, Aec;
 
+        QFI *tab1, *tab2; // for nupow with precomputation
+        size_t max_bitlen; // for nupow with precomputation
+
     public:
-        PoLinkProof(const ClassGroup &C, const QFI &gc, const ECGroup &EC);
+        PoLinkProof(const ClassGroup &C, const QFI &gc, const ECGroup &EC, const size_t max_bitlen);
         void prove(RandGen &randgen, const Mpz &x, const QFI &wc, const ECGroup &EC, const ECPoint &wec);
         bool verify(const ECGroup &EC);
     };
@@ -80,12 +92,11 @@ namespace BICYCL
     class SchnorrECProof
     {
     protected:
-        ECGroup EC;
-
         Mpz x, k, r;
         ECPoint wec, Aec;
 
     public:
+        SchnorrECProof(const ECGroup &EC);
         void prove(RandGen &randgen, const Mpz &x, const ECGroup &EC, const ECPoint &wec);
         bool verify(const ECGroup &EC);
     };

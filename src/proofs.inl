@@ -6,8 +6,8 @@ namespace BICYCL
     template <typename... Args>
     inline Mpz hash_to_prime(Args &...args)
     {
-        OpenSSL::HashAlgo hash(NID_sha3_256);
-        OpenSSL::HashAlgo::Digest digest = hash(args...);
+        BICYCL::HashAlgo hash(NID_sha3_256);
+        BICYCL::HashAlgo::Digest digest = hash(args...);
 
         Mpz p(digest);
         p.nextprime();
@@ -18,8 +18,8 @@ namespace BICYCL
     template <typename... Args>
     inline Mpz hash(Args &...args)
     {
-        OpenSSL::HashAlgo hash(NID_sha3_256);
-        OpenSSL::HashAlgo::Digest digest = hash(args...);
+        BICYCL::HashAlgo hash(NID_sha3_256);
+        BICYCL::HashAlgo::Digest digest = hash(args...);
 
         return Mpz(digest);
     }
@@ -33,7 +33,17 @@ namespace BICYCL
     }
 
     // PoE
-    inline PoEProof::PoEProof(const ClassGroup &C, const QFI &gen) : C(C), gen(gen) {}
+    inline PoEProof::PoEProof(const ClassGroup &C, const QFI &gen, const size_t max_bitlen) : C(C), gen(gen), max_bitlen(max_bitlen) 
+    {
+        this->C.class_number_bound();
+
+        // Precompute for nupow
+        size_t tab_size = 1ULL << BICYCL::TABLE_W;
+        this->tab1 = new BICYCL::QFI[tab_size];
+        this->tab2 = new BICYCL::QFI[tab_size];
+
+        BICYCL::nupow_precomp(this->C, this->tab1, this->tab2, gen, max_bitlen);
+    }
 
     inline void PoEProof::prove(const Mpz &x, const QFI &w)
     {
@@ -44,7 +54,7 @@ namespace BICYCL
 
         Mpz q, r;
         Mpz::fdiv_qr(q, r, x, l);
-        C.nupow(Q, gen, q);
+        BICYCL::nupow_omp_2t(C, Q, gen, q, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
     }
 
     inline void PoEProof::prove(const Mpz &x, const QFI &u, const QFI &w)
@@ -97,9 +107,16 @@ namespace BICYCL
     }
 
     // ZkPoKRep
-    inline ZKPoKRePProof::ZKPoKRePProof(const ClassGroup &C, const QFI &gen) : C(C), gen(gen)
+    inline ZKPoKRePProof::ZKPoKRePProof(const ClassGroup &C, const QFI &gen, const size_t max_bitlen) : C(C), gen(gen), max_bitlen(max_bitlen)
     {
-        C.class_number_bound();
+        this->C.class_number_bound();
+
+        // Precompute for nupow
+        size_t tab_size = 1ULL << BICYCL::TABLE_W;
+        this->tab1 = new BICYCL::QFI[tab_size];
+        this->tab2 = new BICYCL::QFI[tab_size];
+
+        BICYCL::nupow_precomp(this->C, this->tab1, this->tab2, gen, max_bitlen);
     }
 
     // For one element
@@ -109,7 +126,7 @@ namespace BICYCL
         this->w = w;
 
         this->k = randgen.random_mpz(zk_bound(C));
-        C.nupow(A, gen, k);
+        BICYCL::nupow_omp_2t(C, A, gen, k, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
 
         Mpz l = hash_to_prime(A, w);
         Mpz c = hash(l);
@@ -119,7 +136,7 @@ namespace BICYCL
         Mpz::addmul(s, x, c);
 
         Mpz::fdiv_qr(q, r, s, l);
-        C.nupow(Q, gen, q);
+        BICYCL::nupow_omp_2t(C, Q, gen, q, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
         this->r = r;
     }
 
@@ -141,7 +158,7 @@ namespace BICYCL
     }
 
     // ZKQuad
-    inline ZKQuadProof::ZKQuadProof(const ClassGroup &C, const std::vector<QFI> &gen) : C(C), gen(gen)
+    inline ZKQuadProof::ZKQuadProof(const ClassGroup &C, const std::vector<QFI> &gen, const std::vector<size_t> &max_bitlen) : C(C), gen(gen), max_bitlen(max_bitlen)
     {
         C.class_number_bound();
         size_t n = gen.size() - 1;
@@ -149,11 +166,26 @@ namespace BICYCL
         {
             throw std::invalid_argument("ZKQuadProof::ZKQuadProof: gen size should be at least 2");
         }
+        if (max_bitlen.size() != n + 1)
+        {
+            throw std::invalid_argument("ZKQuadProof::ZKQuadProof: max_bitlen size should be gen.size()");
+        }
         k.resize(n);
         r.resize(n + 1);
+
+        // Precompute for nupow with provided max_bitlen for each generator
+        size_t tab_size = 1ULL << BICYCL::TABLE_W;
+        this->tab1.resize(n + 1);
+        this->tab2.resize(n + 1);
+        for (size_t i = 0; i <= n; ++i)
+        {
+            this->tab1[i] = new BICYCL::QFI[tab_size];
+            this->tab2[i] = new BICYCL::QFI[tab_size];
+            BICYCL::nupow_precomp(this->C, this->tab1[i], this->tab2[i], gen[i], max_bitlen[i]);
+        }
     }
 
-    inline void ZKQuadProof::prove(RandGen &randgen, const std::vector<Mpz> &x, const QFI &w, const std::vector<std::pair<size_t, size_t>> &a)
+    inline void ZKQuadProof::prove(RandGen &randgen, const std::vector<Mpz> &x, const QFI &w, const std::vector<std::tuple<size_t, size_t, Mpz>> &a)
     {
         this->x = x;
         this->w = w;
@@ -171,31 +203,35 @@ namespace BICYCL
         {
             k[i] = randgen.random_mpz(zk_bound(C));
             QFI tmp;
-            C.nupow(tmp, gen[i], k[i]);
+            BICYCL::nupow_omp_2t(C, tmp, gen[i], k[i], max_bitlen[i], BICYCL::TABLE_W, tab1[i], tab2[i]);
             C.nucomp(A, A, tmp);
         }
 
         // Compute x_n = sum_{i,j} a_{i,j} (x_i k_j + x_j k_i)
         // Compute k_n = sum_{i,j} a_{i,j} k_i k_j
         Mpz x_n(0ul), k_n(0ul);
-        for (auto &pair : a)
+        for (auto &tuple : a)
         {
-            size_t i = pair.first;
-            size_t j = pair.second;
-            Mpz term1, term2;
+            size_t i = std::get<0>(tuple);
+            size_t j = std::get<1>(tuple);
+            Mpz a_ij = std::get<2>(tuple);
+
+            Mpz term1, term2, sum_term;
             Mpz::mul(term1, x[i], k[j]);
             Mpz::mul(term2, x[j], k[i]);
-            Mpz::add(x_n, x_n, term1);
-            Mpz::add(x_n, x_n, term2);
+            Mpz::add(sum_term, term1, term2);
+            Mpz::mul(sum_term, sum_term, a_ij);
+            Mpz::add(x_n, x_n, sum_term);
 
             Mpz term3;
             Mpz::mul(term3, k[i], k[j]);
+            Mpz::mul(term3, term3, a_ij);
             Mpz::add(k_n, k_n, term3);
         }
 
         // Compute Y, B
-        C.nupow(Y, gen[n], x_n);
-        C.nupow(B, gen[n], k_n);
+        BICYCL::nupow_omp_2t(C, Y, gen[n], x_n, max_bitlen[n], BICYCL::TABLE_W, tab1[n], tab2[n]);
+        BICYCL::nupow_omp_2t(C, B, gen[n], k_n, max_bitlen[n], BICYCL::TABLE_W, tab1[n], tab2[n]);
 
         // Compute l, c
         Mpz l = hash_to_prime(A, w, Y, B);
@@ -211,7 +247,7 @@ namespace BICYCL
 
             Mpz::fdiv_qr(q_i, r_i, s, l);
             QFI Qi;
-            C.nupow(Qi, gen[i], q_i);
+            BICYCL::nupow_omp_2t(C, Qi, gen[i], q_i, max_bitlen[i], BICYCL::TABLE_W, tab1[i], tab2[i]);
             C.nucomp(Q, Q, Qi);
             r[i] = r_i;
         }
@@ -221,7 +257,7 @@ namespace BICYCL
         Mpz s_n = k_n;
         Mpz::addmul(s_n, x_n, c);
         Mpz::fdiv_qr(q_n, r_n, s_n, l);
-        C.nupow(Qy, gen[n], q_n);
+        BICYCL::nupow_omp_2t(C, Qy, gen[n], q_n, max_bitlen[n], BICYCL::TABLE_W, tab1[n], tab2[n]);
         r[n] = r_n;
     }
 
@@ -263,10 +299,17 @@ namespace BICYCL
     }
 
     // PoLink
-    inline PoLinkProof::PoLinkProof(const ClassGroup &C, const QFI &g, const ECGroup &EC)
-        : C(C), gc(g), wec(EC), Aec(EC)
+    inline PoLinkProof::PoLinkProof(const ClassGroup &C, const QFI &g, const ECGroup &EC, const size_t max_bitlen)
+        : C(C), gc(g), wec(EC), Aec(EC), max_bitlen(max_bitlen)
     {
-        C.class_number_bound();
+        this->C.class_number_bound();
+
+        // Precompute for nupow
+        size_t tab_size = 1ULL << BICYCL::TABLE_W;
+        this->tab1 = new BICYCL::QFI[tab_size];
+        this->tab2 = new BICYCL::QFI[tab_size];
+
+        BICYCL::nupow_precomp(this->C, this->tab1, this->tab2, g, max_bitlen);
     }
 
     inline void PoLinkProof::prove(RandGen &randgen, const Mpz &x, const QFI &wc, const ECGroup &EC, const ECPoint &wec)
@@ -276,7 +319,7 @@ namespace BICYCL
         this->wec = wec;
 
         this->k = randgen.random_mpz(zk_bound(C));
-        C.nupow(Ac, gc, k);
+        BICYCL::nupow_omp_2t(C, Ac, gc, k, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
         EC.scal_mul_gen(Aec, BN(k));
 
         ECPointGroupCRefPair wec_for_hash(wec, EC);
@@ -290,7 +333,7 @@ namespace BICYCL
         Mpz::addmul(s, x, c);
 
         Mpz::fdiv_qr(q, r, s, l);
-        C.nupow(Qc, gc, q);
+        BICYCL::nupow_omp_2t(C, Qc, gc, q, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
         this->r = r;
     }
 
@@ -324,6 +367,11 @@ namespace BICYCL
     }
 
     // SchnorrEC
+    inline SchnorrECProof::SchnorrECProof(const ECGroup &EC)
+        : wec(EC), Aec(EC)
+    {
+    }
+
     inline void SchnorrECProof::prove(RandGen &randgen, const Mpz &x, const ECGroup &EC, const ECPoint &wec)
     {
         this->x = x;
@@ -335,11 +383,9 @@ namespace BICYCL
         ECPointGroupCRefPair Aec_for_hash(Aec, EC);
         Mpz c = hash(Aec_for_hash, wec_for_hash);
 
-        Mpz::mul(r, x, c);
-        Mpz::add(r, r, k);
-        Mpz::mod(r, r, EC.order());
-
-        this->r = r;
+        Mpz::mul(this->r, x, c);
+        Mpz::add(this->r, r, k);
+        Mpz::mod(this->r, r, EC.order());
     }
 
     inline bool SchnorrECProof::verify(const ECGroup &EC)

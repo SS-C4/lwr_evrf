@@ -254,22 +254,399 @@ void test_msm_bicycl(long seed, size_t npoints = 8, size_t bitlen = 128, size_t 
 	}
 }
 
+// PoE proof
+void test_poe_proof() {
+	long seed = 42;
+	BICYCL::ClassGroup Cl = sample_group(seed);
+	BICYCL::QFI g = Cl.primeform(BICYCL::Mpz(3ul));
+
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+	BICYCL::Mpz x = randgen.random_mpz_2exp(256);
+
+	BICYCL::QFI w;
+	Cl.nupow(w, g, x);
+
+	BICYCL::PoEProof poe_proof(Cl, g, 256);
+	poe_proof.prove(x, w);
+
+	// Verify the proof
+	if (!poe_proof.verify()) {
+		std::cout << "PoE proof verification failed\n";
+		exit(1);
+	}
+}
+
+// ZKPoKRep proof
+void test_zkpokrep_proof() {
+	long seed = 42;
+	BICYCL::ClassGroup Cl = sample_group(seed);
+	BICYCL::QFI g = Cl.primeform(BICYCL::Mpz(3ul));
+
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+	BICYCL::Mpz x = randgen.random_mpz_2exp(256);
+
+	BICYCL::QFI w;
+	Cl.nupow(w, g, x);
+
+	BICYCL::ZKPoKRePProof zkpokrep_proof(Cl, g, 1792);
+	zkpokrep_proof.prove(randgen, x, w);
+
+	// Verify the proof
+	if (!zkpokrep_proof.verify()) {
+		std::cout << "ZKPoKRep proof verification failed\n";
+		exit(1);
+	}
+}
+
+// ZKQuad proof
+void test_zkquad_proof() {
+	long seed = 42;
+	BICYCL::ClassGroup Cl = sample_group(seed);
+	
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+
+	// Create generators (n+1 generators for n variables)
+	// gen[0..n-1] are for the variables, gen[n] is for the quadratic constraint
+	size_t n = 2; // 2 variables x_0, x_1
+	std::vector<BICYCL::QFI> gen(n + 1);
+	for (size_t i = 0; i <= n; i++) {
+		BICYCL::Mpz prime;
+		while (true) {
+			prime = randgen.random_prime(64);
+			int kronecker = Cl.discriminant().kronecker(prime);
+			if (kronecker == 1)
+				break;
+		}
+		gen[i] = Cl.primeform(prime);
+	}
+
+	// Set max_bitlen: 2000 for first n generators, 4000 for last generator
+	std::vector<size_t> max_bitlen(n + 1);
+	for (size_t i = 0; i < n; ++i) max_bitlen[i] = 2000;
+	max_bitlen[n] = 4000;
+	BICYCL::ZKQuadProof zkquad_proof(Cl, gen, max_bitlen);
+
+	// Create random secrets x_0, x_1
+	std::vector<BICYCL::Mpz> x(n);
+	for (size_t i = 0; i < n; i++) {
+		x[i] = randgen.random_mpz_2exp(128);
+	}
+
+	// Define quadratic constraint: a_{0,1} * x_0 * x_1 = 0
+	// For simplicity, set a_{0,1} = 1 and ensure x_0 * x_1 = 0 by setting x_1 = 0
+	x[1] = BICYCL::Mpz(0ul);
+
+	// Compute commitment w = g_0^{x_0} * g_1^{x_1}
+	// Only use the first n generators (not gen[n] which is for the constraint)
+	BICYCL::QFI w = Cl.one();
+	for (size_t i = 0; i < n; i++) {
+		BICYCL::QFI tmp;
+		Cl.nupow(tmp, gen[i], x[i]);
+		Cl.nucomp(w, w, tmp);
+	}
+
+	// Define constraint: 1 * x_0 * x_1 = 0
+	// Format: tuple<i, j, a_ij> where the constraint is sum_{tuples} a_ij * x_i * x_j = 0
+	std::vector<std::tuple<size_t, size_t, BICYCL::Mpz>> constraints;
+	constraints.push_back(std::make_tuple(0, 1, BICYCL::Mpz(1ul)));
+
+	zkquad_proof.prove(randgen, x, w, constraints);
+
+	// Verify the proof
+	if (!zkquad_proof.verify()) {
+		std::cout << "ZKQuad proof verification failed\n";
+		exit(1);
+	}
+}
+
+// PoLink proof
+void test_polink_proof() {
+	long seed = 42;
+	BICYCL::ClassGroup Cl = sample_group(seed);
+	BICYCL::QFI gc = Cl.primeform(BICYCL::Mpz(3ul));
+
+	// Create EC group (P256)
+	BICYCL::SecLevel seclevel(128);
+	BICYCL::ECGroup EC(seclevel);
+
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+	BICYCL::Mpz x = randgen.random_mpz_2exp(256);
+
+	// Compute wc = gc^x in class group
+	BICYCL::QFI wc;
+	Cl.nupow(wc, gc, x);
+
+	// Compute wec = gec^(x mod ord) in EC group
+	BICYCL::ECPoint wec(EC);
+	BICYCL::Mpz x_mod = x;
+	BICYCL::Mpz::mod(x_mod, x, EC.order());
+	EC.scal_mul_gen(wec, BICYCL::BN(x_mod));
+
+	BICYCL::PoLinkProof polink_proof(Cl, gc, EC, 1792);
+	polink_proof.prove(randgen, x, wc, EC, wec);
+
+	// Verify the proof
+	if (!polink_proof.verify(EC)) {
+		std::cout << "PoLink proof verification failed\n";
+		exit(1);
+	}
+}
+
+// SchnorrEC proof
+void test_schnorrec_proof() {
+	long seed = 42;
+	
+	// Create EC group (P256)
+	BICYCL::SecLevel seclevel(128);
+	BICYCL::ECGroup EC(seclevel);
+
+	BICYCL::SchnorrECProof schnorrec_proof(EC);
+
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+	BICYCL::Mpz x = randgen.random_mpz(EC.order());
+
+	// Compute wec = gec^x
+	BICYCL::ECPoint wec(EC);
+	EC.scal_mul_gen(wec, BICYCL::BN(x));
+
+	schnorrec_proof.prove(randgen, x, EC, wec);
+
+	// Verify the proof
+	if (!schnorrec_proof.verify(EC)) {
+		std::cout << "SchnorrEC proof verification failed\n";
+		exit(1);
+	}
+}
+
+// --------------------------------------------------------------
+// Benchmark proof functions
+// --------------------------------------------------------------
+
+// Benchmark PoE proof
+void bench_poe_proof(long seed, size_t niter = 100) {
+	BICYCL::ClassGroup Cl = sample_group(seed);
+	BICYCL::QFI g = Cl.primeform(BICYCL::Mpz(3ul));
+
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+
+	// Prepare test data
+	std::vector<BICYCL::Mpz> x_values(niter);
+	std::vector<BICYCL::QFI> w_values(niter);
+	for (size_t i = 0; i < niter; i++) {
+		x_values[i] = randgen.random_mpz_2exp(400);
+		Cl.nupow(w_values[i], g, x_values[i]);
+	}
+
+	// Benchmark prove
+	BICYCL::PoEProof poe_proof(Cl, g, 400);
+	auto start = std::chrono::high_resolution_clock::now();
+	for (size_t i = 0; i < niter; i++) {
+		poe_proof.prove(x_values[i], w_values[i]);
+	}
+	auto end = std::chrono::high_resolution_clock::now();
+	std::chrono::duration<double> diff = end - start;
+	std::cout << "PoE proof (prove) time per op: " << diff.count() / niter << " s\n";
+}
+
+// Benchmark ZKPoKRep proof
+void bench_zkpokrep_proof(long seed, size_t niter = 100) {
+	BICYCL::ClassGroup Cl = sample_group(seed);
+	BICYCL::QFI g = Cl.primeform(BICYCL::Mpz(3ul));
+
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+
+	// Prepare test data
+	std::vector<BICYCL::Mpz> x_values(niter);
+	std::vector<BICYCL::QFI> w_values(niter);
+	for (size_t i = 0; i < niter; i++) {
+		x_values[i] = randgen.random_mpz_2exp(400);
+		Cl.nupow(w_values[i], g, x_values[i]);
+	}
+
+	// Create proof object with precomputation (outside timing loop)
+	BICYCL::ZKPoKRePProof zkpokrep_proof(Cl, g, 4000);
+
+	// Benchmark prove
+	auto start = std::chrono::high_resolution_clock::now();
+	for (size_t i = 0; i < niter; i++) {
+		zkpokrep_proof.prove(randgen, x_values[i], w_values[i]);
+	}
+	auto end = std::chrono::high_resolution_clock::now();
+	std::chrono::duration<double> diff = end - start;
+	std::cout << "ZKPoKRep proof (prove) time per op: " << diff.count() / niter << " s\n";
+}
+
+// Benchmark ZKQuad proof
+void bench_zkquad_proof(long seed, size_t n = 2, size_t niter = 100) {
+	BICYCL::ClassGroup Cl = sample_group(seed);
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+
+	// Create generators
+	std::vector<BICYCL::QFI> gen(n + 1);
+	for (size_t i = 0; i <= n; i++) {
+		BICYCL::Mpz prime;
+		while (true) {
+			prime = randgen.random_prime(64);
+			int kronecker = Cl.discriminant().kronecker(prime);
+			if (kronecker == 1)
+				break;
+		}
+		gen[i] = Cl.primeform(prime);
+	}
+
+	// Prepare test data
+	std::vector<std::vector<BICYCL::Mpz>> x_values(niter);
+	std::vector<BICYCL::QFI> w_values(niter);
+	std::vector<std::tuple<size_t, size_t, BICYCL::Mpz>> constraints;
+	constraints.push_back(std::make_tuple(0, 1, BICYCL::Mpz(1ul)));
+
+	for (size_t i = 0; i < niter; i++) {
+		x_values[i].resize(n);
+		for (size_t j = 0; j < n; j++) {
+			x_values[i][j] = randgen.random_mpz_2exp(400);
+		}
+		// Set constraint: x_0 * x_1 = 0
+		x_values[i][1] = BICYCL::Mpz(0ul);
+
+		// Compute commitment
+		w_values[i] = Cl.one();
+		for (size_t j = 0; j < n; j++) {
+			BICYCL::QFI tmp;
+			Cl.nupow(tmp, gen[j], x_values[i][j]);
+			Cl.nucomp(w_values[i], w_values[i], tmp);
+		}
+	}
+
+	// Create proof object (outside timing loop)
+	// Set max_bitlen: 2000 for first n generators, 4000 for last generator
+	std::vector<size_t> max_bitlen(n + 1);
+	for (size_t i = 0; i < n; ++i) max_bitlen[i] = 2000;
+	max_bitlen[n] = 4000;
+	BICYCL::ZKQuadProof zkquad_proof(Cl, gen, max_bitlen);
+
+	// Benchmark prove
+	auto start = std::chrono::high_resolution_clock::now();
+	for (size_t i = 0; i < niter; i++) {
+		zkquad_proof.prove(randgen, x_values[i], w_values[i], constraints);
+	}
+	auto end = std::chrono::high_resolution_clock::now();
+	std::chrono::duration<double> diff = end - start;
+	std::cout << "ZKQuad proof (prove) time per op: " << diff.count() / niter << " s\n";
+}
+
+// Benchmark PoLink proof
+void bench_polink_proof(long seed, size_t niter = 100) {
+	BICYCL::ClassGroup Cl = sample_group(seed);
+	BICYCL::QFI gc = Cl.primeform(BICYCL::Mpz(3ul));
+
+	BICYCL::SecLevel seclevel(128);
+	BICYCL::ECGroup EC(seclevel);
+
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+
+	// Prepare test data
+	std::vector<BICYCL::Mpz> x_values(niter);
+	std::vector<BICYCL::QFI> wc_values(niter);
+	std::vector<BICYCL::ECPoint> wec_values;
+	wec_values.reserve(niter);
+
+	for (size_t i = 0; i < niter; i++) {
+		x_values[i] = randgen.random_mpz_2exp(400);
+		Cl.nupow(wc_values[i], gc, x_values[i]);
+
+		BICYCL::Mpz x_mod = x_values[i];
+		BICYCL::Mpz::mod(x_mod, x_values[i], EC.order());
+		wec_values.emplace_back(EC);
+		EC.scal_mul_gen(wec_values.back(), BICYCL::BN(x_mod));
+	}
+
+	// Create proof object with precomputation (outside timing loop)
+	BICYCL::PoLinkProof polink_proof(Cl, gc, EC, 1792);
+
+	// Benchmark prove
+	auto start = std::chrono::high_resolution_clock::now();
+	for (size_t i = 0; i < niter; i++) {
+		polink_proof.prove(randgen, x_values[i], wc_values[i], EC, wec_values[i]);
+	}
+	auto end = std::chrono::high_resolution_clock::now();
+	std::chrono::duration<double> diff = end - start;
+	std::cout << "PoLink proof (prove) time per op: " << diff.count() / niter << " s\n";
+}
+
+// Benchmark SchnorrEC proof
+void bench_schnorrec_proof(long seed, size_t niter = 100) {
+	BICYCL::SecLevel seclevel(128);
+	BICYCL::ECGroup EC(seclevel);
+
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+
+	// Prepare test data
+	std::vector<BICYCL::Mpz> x_values(niter);
+	std::vector<BICYCL::ECPoint> wec_values;
+	wec_values.reserve(niter);
+
+	for (size_t i = 0; i < niter; i++) {
+		x_values[i] = randgen.random_mpz(EC.order());
+		wec_values.emplace_back(EC);
+		EC.scal_mul_gen(wec_values.back(), BICYCL::BN(x_values[i]));
+	}
+
+	// Create proof object (outside timing loop)
+	BICYCL::SchnorrECProof schnorrec_proof(EC);
+
+	// Benchmark prove
+	auto start = std::chrono::high_resolution_clock::now();
+	for (size_t i = 0; i < niter; i++) {
+		schnorrec_proof.prove(randgen, x_values[i], EC, wec_values[i]);
+	}
+	auto end = std::chrono::high_resolution_clock::now();
+	std::chrono::duration<double> diff = end - start;
+	std::cout << "SchnorrEC proof (prove) time per op: " << diff.count() / niter << " s\n";
+}
+
 // --------------------------------------------------------------
 // Test and bench
 // --------------------------------------------------------------
 void main_test_func(){
     std::cout << "Testing...\n";
-	test_nupow_precomp(42, 256, 5);
+
+	test_nupow_precomp(42, 2000, 5);
 	test_msm_bicycl(42, 8, 128, 5);
+	test_poe_proof();
+	test_zkpokrep_proof();
+	test_zkquad_proof();
+	test_polink_proof();
+	test_schnorrec_proof();
+
 	std::cout << "Tests done.\n";
 }
 
 void main_bench_func(){
 	std::cout << "Benchmarking...\n";
+
+	std::cout << "\n=== Operation Benchmarks ===\n";
 	bench_nudupl(42);
-	// bench_nupow_bicycl(42, 256);
-	// bench_nupow_precomp(42, 400);
-	// bench_msm_bicycl(42, 1000, 256);
-	// bench_msm_pipp_precomp(42, 7000, 350);
+	bench_nupow_bicycl(42, 256);
+	bench_nupow_precomp(42, 400);
+	bench_msm_bicycl(42, 1000, 256);
+	bench_msm_pipp_precomp(42, 7000, 350);
+
+	std::cout << "\n=== Proof Benchmarks ===\n";
+	bench_poe_proof(42, 100);
+	bench_zkpokrep_proof(42, 100);
+	bench_zkquad_proof(42, 5, 100);
+	bench_polink_proof(42, 100);
+	bench_schnorrec_proof(42, 100);
+	
 	std::cout << "Benchmarking done.\n";
 }
