@@ -298,6 +298,190 @@ namespace BICYCL
         return first_check && second_check;
     }
 
+    // ZKQuad2
+    inline ZKQuad2Proof::ZKQuad2Proof(const ClassGroup &C, const std::vector<QFI> &gen,
+                                       const std::vector<size_t> &max_bitlen, const std::vector<size_t> &nt)
+        : C(C), gen(gen), max_bitlen(max_bitlen), m(nt.size()), nt(nt)
+    {
+        C.class_number_bound();
+
+        size_t N = gen.size() - 1;
+        if (N == 0)
+            throw std::invalid_argument("ZKQuad2Proof: gen size should be at least 2");
+        if (max_bitlen.size() != N + 1)
+            throw std::invalid_argument("ZKQuad2Proof: max_bitlen size should be gen.size()");
+        if (m == 0)
+            throw std::invalid_argument("ZKQuad2Proof: nt should have at least 1 element");
+        for (size_t t = 0; t < m; ++t)
+        {
+            if (nt[t] > N)
+                throw std::invalid_argument("ZKQuad2Proof: nt[t] should be <= gen.size() - 1");
+        }
+
+        k.resize(m);
+        r.resize(m);
+        for (size_t t = 0; t < m; ++t)
+        {
+            k[t].resize(nt[t]);
+            r[t].resize(nt[t]);
+        }
+
+        // Precompute for nupow
+        size_t tab_size = 1ULL << BICYCL::TABLE_W;
+        this->tab1.resize(N + 1);
+        this->tab2.resize(N + 1);
+        for (size_t i = 0; i <= N; ++i)
+        {
+            this->tab1[i] = new BICYCL::QFI[tab_size];
+            this->tab2[i] = new BICYCL::QFI[tab_size];
+            BICYCL::nupow_precomp(this->C, this->tab1[i], this->tab2[i], gen[i], max_bitlen[i]);
+        }
+    }
+
+    inline void ZKQuad2Proof::prove(RandGen &randgen,
+                                     const std::vector<std::vector<Mpz>> &x,
+                                     const std::vector<QFI> &X,
+                                     const std::vector<std::tuple<size_t, size_t, size_t, size_t, Mpz>> &a)
+    {
+        this->x = x;
+        this->Xcomm = X;
+        this->a = a;
+
+        size_t N = gen.size() - 1;
+
+        // Step 1: For each t, sample k[t][j] and compute A_t = prod_j g_j^{k_{t,j}}
+        Acomm.resize(m);
+        for (size_t t = 0; t < m; ++t)
+        {
+            Acomm[t] = C.one();
+            for (size_t j = 0; j < nt[t]; ++j)
+            {
+                k[t][j] = randgen.random_mpz(zk_bound(C));
+                QFI tmp;
+                BICYCL::nupow_omp_2t(C, tmp, gen[j], k[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j]);
+                C.nucomp(Acomm[t], Acomm[t], tmp);
+            }
+        }
+
+        // Compute x_{N+1} = sum a^{t,t'}_{j,j'} (x_{t,j} k_{t',j'} + x_{t',j'} k_{t,j})
+        // Compute k_{N+1} = sum a^{t,t'}_{j,j'} k_{t,j} k_{t',j'}
+        Mpz x_last(0ul), k_last(0ul);
+        for (auto &tuple : a)
+        {
+            size_t t  = std::get<0>(tuple);
+            size_t tp = std::get<1>(tuple);
+            size_t j  = std::get<2>(tuple);
+            size_t jp = std::get<3>(tuple);
+            Mpz a_val = std::get<4>(tuple);
+
+            Mpz term1, term2, sum_term;
+            Mpz::mul(term1, x[t][j], k[tp][jp]);
+            Mpz::mul(term2, x[tp][jp], k[t][j]);
+            Mpz::add(sum_term, term1, term2);
+            Mpz::mul(sum_term, sum_term, a_val);
+            Mpz::add(x_last, x_last, sum_term);
+
+            Mpz term3;
+            Mpz::mul(term3, k[t][j], k[tp][jp]);
+            Mpz::mul(term3, term3, a_val);
+            Mpz::add(k_last, k_last, term3);
+        }
+
+        // Compute Y = g_{N+1}^{x_{N+1}}, B = g_{N+1}^{k_{N+1}}
+        BICYCL::nupow_omp_2t(C, Y, gen[N], x_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
+        BICYCL::nupow_omp_2t(C, Bcomm, gen[N], k_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
+
+        // Step 2: Fiat-Shamir challenge
+        Mpz l = hash_to_prime(Acomm, Xcomm, Y, Bcomm);
+        Mpz c = hash(l);
+
+        // Step 3: For each t, j: s_{t,j} = k_{t,j} + c*x_{t,j}, write as q_{t,j}*l + r_{t,j}
+        Qcomm.resize(m);
+        for (size_t t = 0; t < m; ++t)
+        {
+            Qcomm[t] = C.one();
+            for (size_t j = 0; j < nt[t]; ++j)
+            {
+                Mpz q_tj, r_tj;
+                Mpz s = k[t][j];
+                Mpz::addmul(s, x[t][j], c);
+
+                Mpz::fdiv_qr(q_tj, r_tj, s, l);
+                QFI Qtj;
+                BICYCL::nupow_omp_2t(C, Qtj, gen[j], q_tj, max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j]);
+                C.nucomp(Qcomm[t], Qcomm[t], Qtj);
+                r[t][j] = r_tj;
+            }
+        }
+
+        // s_{N+1} = k_{N+1} + c*x_{N+1}
+        Mpz q_last_val;
+        Mpz s_last = k_last;
+        Mpz::addmul(s_last, x_last, c);
+        Mpz::fdiv_qr(q_last_val, r_last, s_last, l);
+        BICYCL::nupow_omp_2t(C, Qy, gen[N], q_last_val, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
+    }
+
+    inline bool ZKQuad2Proof::verify()
+    {
+        size_t N = gen.size() - 1;
+
+        Mpz l = hash_to_prime(Acomm, Xcomm, Y, Bcomm);
+        Mpz c = hash(l);
+
+        // For each t: Q_t^l * prod_j g_j^{r_{t,j}} == A_t * X_t^c
+        for (size_t t = 0; t < m; ++t)
+        {
+            QFI lhs, rhs;
+            C.nupow(lhs, Xcomm[t], c);
+            C.nucomp(lhs, lhs, Acomm[t]);
+
+            QFI Ql;
+            C.nupow(Ql, Qcomm[t], l);
+            rhs = Ql;
+            for (size_t j = 0; j < nt[t]; ++j)
+            {
+                QFI grj;
+                C.nupow(grj, gen[j], r[t][j]);
+                C.nucomp(rhs, rhs, grj);
+            }
+            if (!(lhs == rhs)) return false;
+        }
+
+        // Q_Y^l * g_{N+1}^{r_{N+1}} == B * Y^c
+        QFI lhs2, rhs2;
+        C.nupow(lhs2, Y, c);
+        C.nucomp(lhs2, lhs2, Bcomm);
+
+        QFI Qyl, grn;
+        C.nupow(Qyl, Qy, l);
+        C.nupow(grn, gen[N], r_last);
+        C.nucomp(rhs2, Qyl, grn);
+        if (!(lhs2 == rhs2)) return false;
+
+        // sum a^{t,t'}_{j,j'} r_{t,j} r_{t',j'} ≡ r_{N+1} (mod l)
+        Mpz quad_sum(0ul);
+        for (auto &tuple : a)
+        {
+            size_t t  = std::get<0>(tuple);
+            size_t tp = std::get<1>(tuple);
+            size_t j  = std::get<2>(tuple);
+            size_t jp = std::get<3>(tuple);
+            Mpz a_val = std::get<4>(tuple);
+
+            Mpz term;
+            Mpz::mul(term, r[t][j], r[tp][jp]);
+            Mpz::mul(term, term, a_val);
+            Mpz::add(quad_sum, quad_sum, term);
+        }
+        Mpz quad_mod, r_last_mod;
+        Mpz::mod(quad_mod, quad_sum, l);
+        Mpz::mod(r_last_mod, r_last, l);
+        if (!(quad_mod == r_last_mod)) return false;
+
+        return true;
+    }
+
     // PoLink
     inline PoLinkProof::PoLinkProof(const ClassGroup &C, const QFI &g, const ECGroup &EC, const size_t max_bitlen)
         : C(C), gc(g), wec(EC), Aec(EC), max_bitlen(max_bitlen)

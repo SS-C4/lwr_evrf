@@ -27,6 +27,7 @@ set(SOURCES
     main.cpp
     src/ops.inl
     src/proofs.inl
+    src/evrf.inl
 )
 add_executable(lwr_evrf ${SOURCES})
 

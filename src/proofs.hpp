@@ -66,6 +66,41 @@ namespace BICYCL
         bool verify();
     };
 
+    // X_t = prod_j g_j^{x_{t,j}} for t in [m] and sum a^{t,t'}_{j,j'} x_{t,j} x_{t',j'} = 0
+    // ZKQuad2: degree-2 equations over multiple commitments
+    class ZKQuad2Proof
+    {
+    protected:
+        ClassGroup C;
+        std::vector<QFI> gen;              // g_1, ..., g_{N+1} (N = max_t n_t)
+        size_t m;                          // number of commitments
+        std::vector<size_t> nt;            // n_t for each commitment t
+
+        std::vector<std::vector<Mpz>> x;   // x[t][j] witness values
+        std::vector<std::vector<Mpz>> k;   // k[t][j] random values
+        std::vector<std::tuple<size_t, size_t, size_t, size_t, Mpz>> a; // (t, t', j, j', a_val)
+
+        std::vector<QFI> Xcomm;            // X_t commitments
+        std::vector<QFI> Acomm;            // A_t
+        QFI Y, Bcomm;                      // Y and B
+        std::vector<QFI> Qcomm;            // Q_t
+        QFI Qy;                            // Q_Y
+        std::vector<std::vector<Mpz>> r;   // r[t][j]
+        Mpz r_last;                        // r_{N+1}
+
+        std::vector<QFI*> tab1, tab2;      // for nupow with precomputation
+        std::vector<size_t> max_bitlen;    // per generator
+
+    public:
+        ZKQuad2Proof(const ClassGroup &C, const std::vector<QFI> &gen,
+                     const std::vector<size_t> &max_bitlen, const std::vector<size_t> &nt);
+        void prove(RandGen &randgen,
+                   const std::vector<std::vector<Mpz>> &x,
+                   const std::vector<QFI> &X,
+                   const std::vector<std::tuple<size_t, size_t, size_t, size_t, Mpz>> &a);
+        bool verify();
+    };
+
     // wc = gc^x and wec = gec^(x mod ord) for CL and EC and proof is ZK
     // PoLink
     class PoLinkProof

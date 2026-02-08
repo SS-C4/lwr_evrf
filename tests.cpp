@@ -362,6 +362,74 @@ void test_zkquad_proof() {
 	}
 }
 
+// ZKQuad2 proof
+void test_zkquad2_proof() {
+	long seed = 42;
+	BICYCL::ClassGroup Cl = sample_group(seed);
+
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+
+	// m = 2 commitments, n_0 = 2, n_1 = 3
+	size_t m_val = 2;
+	std::vector<size_t> nt = {2, 3};
+	size_t N = *std::max_element(nt.begin(), nt.end()); // N = 3
+
+	// Create N+1 generators
+	std::vector<BICYCL::QFI> gen(N + 1);
+	for (size_t i = 0; i <= N; i++) {
+		BICYCL::Mpz prime;
+		while (true) {
+			prime = randgen.random_prime(64);
+			int kronecker = Cl.discriminant().kronecker(prime);
+			if (kronecker == 1)
+				break;
+		}
+		gen[i] = Cl.primeform(prime);
+	}
+
+	// max_bitlen: 2000 for variable generators, 4000 for constraint generator
+	std::vector<size_t> max_bitlen(N + 1);
+	for (size_t i = 0; i < N; ++i) max_bitlen[i] = 2000;
+	max_bitlen[N] = 4000;
+	BICYCL::ZKQuad2Proof zkquad2_proof(Cl, gen, max_bitlen, nt);
+
+	// Create random secrets x[t][j]
+	std::vector<std::vector<BICYCL::Mpz>> x(m_val);
+	for (size_t t = 0; t < m_val; t++) {
+		x[t].resize(nt[t]);
+		for (size_t j = 0; j < nt[t]; j++) {
+			x[t][j] = randgen.random_mpz_2exp(128);
+		}
+	}
+
+	// Define constraint: a^{0,1}_{0,0} = 1, meaning x_{0,0} * x_{1,0} = 0
+	// Set x_{1,0} = 0 to satisfy
+	x[1][0] = BICYCL::Mpz(0ul);
+
+	// Compute commitments X_t = prod_j g_j^{x_{t,j}}
+	std::vector<BICYCL::QFI> Xcomm(m_val);
+	for (size_t t = 0; t < m_val; t++) {
+		Xcomm[t] = Cl.one();
+		for (size_t j = 0; j < nt[t]; j++) {
+			BICYCL::QFI tmp;
+			Cl.nupow(tmp, gen[j], x[t][j]);
+			Cl.nucomp(Xcomm[t], Xcomm[t], tmp);
+		}
+	}
+
+	// Constraints: (t, t', j, j', a_val)
+	std::vector<std::tuple<size_t, size_t, size_t, size_t, BICYCL::Mpz>> constraints;
+	constraints.push_back(std::make_tuple(0, 1, 0, 0, BICYCL::Mpz(1ul)));
+
+	zkquad2_proof.prove(randgen, x, Xcomm, constraints);
+
+	if (!zkquad2_proof.verify()) {
+		std::cout << "ZKQuad2 proof verification failed\n";
+		exit(1);
+	}
+}
+
 // PoLink proof
 void test_polink_proof() {
 	long seed = 42;
@@ -542,6 +610,75 @@ void bench_zkquad_proof(long seed, size_t n = 2, size_t niter = 100) {
 	std::cout << "ZKQuad proof (prove) time per op: " << diff.count() / niter << " s\n";
 }
 
+// Benchmark ZKQuad2 proof
+void bench_zkquad2_proof(long seed, size_t m_val = 2, size_t max_n = 3, size_t niter = 100) {
+	BICYCL::ClassGroup Cl = sample_group(seed);
+	BICYCL::RandGen randgen;
+	randgen.set_seed(BICYCL::Mpz(seed + 1));
+
+	// nt[t] = max_n for all t
+	std::vector<size_t> nt(m_val, max_n);
+	size_t N = max_n;
+
+	// Create N+1 generators
+	std::vector<BICYCL::QFI> gen(N + 1);
+	for (size_t i = 0; i <= N; i++) {
+		BICYCL::Mpz prime;
+		while (true) {
+			prime = randgen.random_prime(64);
+			int kronecker = Cl.discriminant().kronecker(prime);
+			if (kronecker == 1)
+				break;
+		}
+		gen[i] = Cl.primeform(prime);
+	}
+
+	// Prepare test data
+	std::vector<std::vector<std::vector<BICYCL::Mpz>>> x_values(niter);
+	std::vector<std::vector<BICYCL::QFI>> X_values(niter);
+	// Constraint: a^{0,1}_{0,0} = 1, meaning x_{0,0} * x_{1,0} = 0
+	std::vector<std::tuple<size_t, size_t, size_t, size_t, BICYCL::Mpz>> constraints;
+	constraints.push_back(std::make_tuple(0, 1, 0, 0, BICYCL::Mpz(1ul)));
+
+	for (size_t i = 0; i < niter; i++) {
+		x_values[i].resize(m_val);
+		X_values[i].resize(m_val);
+		for (size_t t = 0; t < m_val; t++) {
+			x_values[i][t].resize(nt[t]);
+			for (size_t j = 0; j < nt[t]; j++) {
+				x_values[i][t][j] = randgen.random_mpz_2exp(400);
+			}
+		}
+		// Set x_{1,0} = 0 to satisfy constraint
+		x_values[i][1][0] = BICYCL::Mpz(0ul);
+
+		// Compute commitments
+		for (size_t t = 0; t < m_val; t++) {
+			X_values[i][t] = Cl.one();
+			for (size_t j = 0; j < nt[t]; j++) {
+				BICYCL::QFI tmp;
+				Cl.nupow(tmp, gen[j], x_values[i][t][j]);
+				Cl.nucomp(X_values[i][t], X_values[i][t], tmp);
+			}
+		}
+	}
+
+	// Create proof object (outside timing loop)
+	std::vector<size_t> max_bitlen(N + 1);
+	for (size_t i = 0; i < N; ++i) max_bitlen[i] = 2000;
+	max_bitlen[N] = 4000;
+	BICYCL::ZKQuad2Proof zkquad2_proof(Cl, gen, max_bitlen, nt);
+
+	// Benchmark prove
+	auto start = std::chrono::high_resolution_clock::now();
+	for (size_t i = 0; i < niter; i++) {
+		zkquad2_proof.prove(randgen, x_values[i], X_values[i], constraints);
+	}
+	auto end = std::chrono::high_resolution_clock::now();
+	std::chrono::duration<double> diff = end - start;
+	std::cout << "ZKQuad2 proof (prove) time per op: " << diff.count() / niter << " s\n";
+}
+
 // Benchmark PoLink proof
 void bench_polink_proof(long seed, size_t niter = 100) {
 	BICYCL::ClassGroup Cl = sample_group(seed);
@@ -625,6 +762,7 @@ void main_test_func(){
 	test_poe_proof();
 	test_zkpokrep_proof();
 	test_zkquad_proof();
+	test_zkquad2_proof();
 	test_polink_proof();
 	test_schnorrec_proof();
 
@@ -645,6 +783,7 @@ void main_bench_func(){
 	bench_poe_proof(42, 100);
 	bench_zkpokrep_proof(42, 100);
 	bench_zkquad_proof(42, 5, 100);
+	bench_zkquad2_proof(42, 2, 3, 100);
 	bench_polink_proof(42, 100);
 	bench_schnorrec_proof(42, 100);
 	
