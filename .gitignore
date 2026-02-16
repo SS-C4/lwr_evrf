@@ -1,4 +1,12 @@
 .vscode/
 build/
 CMakeFiles/
-external/bicycl
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Makefile
+compile_commands.json
+.cache/
+.DS_Store
+Testing/
+.clangd

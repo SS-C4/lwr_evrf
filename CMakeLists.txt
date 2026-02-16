@@ -17,7 +17,7 @@ endif()
 find_package(OpenSSL REQUIRED)
 
 # 3. BICYCL
-add_subdirectory(external/bicycl)
+add_subdirectory(external/bicycl ${CMAKE_BINARY_DIR}/external/bicycl)
 
 # 4. OpenMP
 find_package(OpenMP REQUIRED)
