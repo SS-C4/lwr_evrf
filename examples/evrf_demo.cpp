@@ -3,10 +3,13 @@
 
 #include <iostream>
 #include <chrono>
+#include <cmath>
 #include "src/ops.hpp"
 #include "src/proofs.hpp"
 #include "src/evrf.hpp"
 #include "bicycl.hpp"
+
+#include "evrf_params.hpp"
 
 BICYCL::ClassGroup sample_group(long seed)
 {
@@ -40,62 +43,56 @@ BICYCL::QFI random_primeform(BICYCL::ClassGroup &Cl, BICYCL::RandGen &randgen)
     }
 }
 
-int main()
+void run_experiment(const ExperimentConfig& config,
+                    const BICYCL::ECGroup& EC,
+                    const BICYCL::ClassGroup& Cl,
+                    const BICYCL::QFI& g,
+                    const std::vector<BICYCL::QFI>& quad_gen,
+                    BICYCL::RandGen& randgen)
 {
-    std::cout << "=== eVRF Demo ===\n\n";
-
-    // ---- Parameters ----
-    // n = 7000, p = ord (~256 bits), q ≈ 350 bits (multiple of p)
-    constexpr size_t n = 7000;
-
-    // ---- Setup ----
-    auto t0 = std::chrono::high_resolution_clock::now();
-
-    BICYCL::ClassGroup Cl = sample_group(42);
-    BICYCL::QFI g = Cl.primeform(BICYCL::Mpz(3ul));
-
-    BICYCL::SecLevel seclevel(128);
-    BICYCL::ECGroup EC(seclevel);
-    BICYCL::Mpz ord = EC.order(); // ~256 bits
-
-    BICYCL::Mpz p = ord;
-
+    BICYCL::Mpz p = EC.order();
+    size_t p_bits = p.nbits();
+    
+    // Calculate multiplier such that q = p * 2^q_bits_diff has config.q_total_bits bits
+    size_t q_bits_diff = (config.q_total_bits > p_bits) ? (config.q_total_bits - p_bits) : 0;
+    
     BICYCL::Mpz q;
-    BICYCL::Mpz::mulby2k(q, p, 94); // q = p * 2^94 (approx 256 + 94 = 350 bits)
+    BICYCL::Mpz::mulby2k(q, p, q_bits_diff);
 
-    BICYCL::RandGen randgen;
-    randgen.set_seed(BICYCL::Mpz(43L));
+    std::cout << "\n>>> Running Experiment: " << config.name << " <<<\n"
+              << "Parameters: n=" << config.n << ", q (" << q.nbits() << " bits) = p * 2^" << q_bits_diff << "\n";
 
+    size_t n = config.n;
     BICYCL::eVRFParams params(n, p, q);
-
-    std::cout << "EC order bits: " << ord.nbits() << std::endl;
-
-    // Generators
-    std::vector<BICYCL::QFI> quad_gen(5);
-    quad_gen[0] = g;
-    for (size_t i = 1; i < 5; i++)
-        quad_gen[i] = random_primeform(Cl, randgen);
 
     // Secret key
     std::vector<BICYCL::Mpz> k(n);
     for (size_t i = 0; i < n; i++)
         k[i] = randgen.random_mpz(q);
 
-    // Max bitlen
-    std::vector<size_t> max_bitlen = {2000, 2000, 2000, 2000, 4400};
+    // Dynamic bitlengths for nupow precomputation and ZK proofs
+    size_t q_bits = q.nbits();
+    size_t n_bits = (n > 0) ? (size_t)std::ceil(std::log2((double)n)) : 0;
 
-    auto t1 = std::chrono::high_resolution_clock::now();
-    std::cout << "Key generation: "
-              << std::chrono::duration<double>(t1 - t0).count() << " s" << std::endl;
+    // base_bits covers secrets like ip_scaled (ord * n * p) and responses (k + c*x)
+    size_t base_bits = p_bits + n_bits + p_bits + q_bits; 
+    size_t safe_base = std::max((size_t)2000, base_bits + 512);
 
-    // ---- eVRF construction (precomputation) ----
+    // last_bits covers quadratic terms like q^2 * k_i * k_j in masking
+    // k_i is approx 1300 bits (zk_bound), so k_i * k_j is 2600 bits.
+    size_t safe_last = std::max((size_t)4400, 2 * q_bits + 2600 + 512);
+
+    std::vector<size_t> max_bitlen = {safe_base, safe_base, safe_base, safe_base, safe_last};
+
+    std::cout << "Dynamic max_bitlen: [" << safe_base << ", ..., " << safe_last << "]\n";
+
     auto t2 = std::chrono::high_resolution_clock::now();
     BICYCL::eVRF evrf(params, EC, Cl, g, quad_gen, k, max_bitlen);
     auto t3 = std::chrono::high_resolution_clock::now();
     std::cout << "eVRF precomputation: "
               << std::chrono::duration<double>(t3 - t2).count() << " s" << std::endl;
 
-    int num_iterations = 100;
+    int num_iterations = 10; // Reduced for demo speed, adjust as needed
     double total_prove_time = 0.0;
 
     std::cout << "Running " << num_iterations << " iterations for average timing..." << std::endl;
@@ -112,20 +109,16 @@ int main()
             BICYCL::Mpz::addmul(ip, hx[i], k[i]);
 
         BICYCL::Mpz ip_scaled;
-        BICYCL::Mpz::mul(ip_scaled, ord, ip);
+        BICYCL::Mpz::mul(ip_scaled, p, ip);
 
         BICYCL::Mpz d_val, r_val;
         BICYCL::Mpz::fdiv_qr(d_val, r_val, ip_scaled, q);
 
         BICYCL::Mpz d_mod;
-        BICYCL::Mpz::mod(d_mod, d_val, ord);
+        BICYCL::Mpz::mod(d_mod, d_val, p);
 
         BICYCL::ECPoint wec(EC);
         EC.scal_mul_gen(wec, BICYCL::BN(d_mod));
-
-        if (iter == 0) {
-            std::cout << "VRF output d bits: " << d_val.nbits() << std::endl;
-        }
 
         // ---- Prove ----
         auto t4 = std::chrono::high_resolution_clock::now();
@@ -134,16 +127,46 @@ int main()
         total_prove_time += std::chrono::duration<double>(t5 - t4).count();
     }
 
-    std::cout << "\n--- Average over " << num_iterations << " iterations ---\n";
-    std::cout << "eVRF prove (avg): " << total_prove_time / num_iterations << " s (" << total_prove_time << " s total)\n";
+    std::cout << "eVRF prove (avg): " << total_prove_time / num_iterations << " s\n";
     
     // ---- Verify (only the last one) ----
-    std::cout << "Verifying the final proof for correctness..." << std::endl;
     auto t6 = std::chrono::high_resolution_clock::now();
     bool ok = evrf.verify(EC);
     auto t7 = std::chrono::high_resolution_clock::now();
-    std::cout << "eVRF verify (single run): " << std::chrono::duration<double>(t7 - t6).count() << " s\n";
+    std::cout << "eVRF verify: " << std::chrono::duration<double>(t7 - t6).count() << " s\n";
     std::cout << "Verification: " << (ok ? "PASSED" : "FAILED") << std::endl;
 
-    return ok ? 0 : 1;
+    if (!ok) {
+        std::cerr << "Error: Verification failed for experiment " << config.name << std::endl;
+        exit(1);
+    }
+}
+
+int main()
+{
+    std::cout << "=== eVRF Multi-Experiment Demo ===\n";
+
+    // ---- Setup (once) ----
+    BICYCL::ClassGroup Cl = sample_group(42);
+    BICYCL::QFI g = Cl.primeform(BICYCL::Mpz(3ul));
+
+    BICYCL::SecLevel seclevel(128);
+    BICYCL::ECGroup EC(seclevel);
+
+    BICYCL::RandGen randgen;
+    randgen.set_seed(BICYCL::Mpz(43L));
+
+    // Generators
+    std::vector<BICYCL::QFI> quad_gen(5);
+    quad_gen[0] = g;
+    for (size_t i = 1; i < 5; i++)
+        quad_gen[i] = random_primeform(Cl, randgen);
+
+    // Iterating over experiments defined in evrf_params.hpp
+    for (const auto& config : experiments) {
+        run_experiment(config, EC, Cl, g, quad_gen, randgen);
+    }
+
+    std::cout << "\nAll experiments completed successfully.\n";
+    return 0;
 }
