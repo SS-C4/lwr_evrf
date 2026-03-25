@@ -85,7 +85,7 @@ inline void nupow_omp_2t(const ClassGroup &C, QFI &r, const QFI &f, const Mpz &n
 
     std::vector<QFI> all_r_updates(e);
 
-#pragma omp parallel for if(!omp_in_parallel())
+#pragma omp parallel for if (!omp_in_parallel())
     for (int i = 0; i < e; i++)
     {
         C.nucomp(all_r_updates[i], tab1[first_exps[i]], tab2[second_exps[i]]);

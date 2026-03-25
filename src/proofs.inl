@@ -167,22 +167,27 @@ inline bool PoEVecProof::verify()
 {
     Mpz l = hash_to_prime(x, u, w);
 
-    // lhs = w (= prod_i g_i^{x_i})
-    QFI lhs = w;
+    // Collect all bases and exponents for a single MSM (Multi-Scalar Multiplication)
+    // rhs = Q^l * prod_i gen_list[i]^{r_i}
+    std::vector<QFI> bases;
+    bases.reserve(x.size() + 1);
+    bases.push_back(Q);
+    bases.insert(bases.end(), gen_list.begin(), gen_list.end());
 
-    // rhs = Q^l * prod_i g_i^{r_i}
-    QFI rhs;
-    C.nupow(rhs, Q, l);
+    std::vector<Mpz> exponents;
+    exponents.reserve(x.size() + 1);
+    exponents.push_back(l);
     for (size_t i = 0; i < x.size(); ++i)
     {
         Mpz r_i;
         Mpz::mod(r_i, x[i], l);
-        QFI gri;
-        C.nupow(gri, gen_list[i], r_i);
-        C.nucomp(rhs, rhs, gri);
+        exponents.push_back(r_i);
     }
 
-    return lhs == rhs;
+    QFI rhs;
+    C.nupow(rhs, bases, exponents, 7); // BICYCL Pippenger/MSM implementation
+
+    return w == rhs;
 }
 
 // ZkPoKRep
