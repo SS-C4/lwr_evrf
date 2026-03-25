@@ -73,14 +73,15 @@ void run_experiment(const ExperimentConfig& config,
     // Dynamic bitlengths for nupow precomputation and ZK proofs
     size_t q_bits = q.nbits();
     size_t n_bits = (n > 0) ? (size_t)std::ceil(std::log2((double)n)) : 0;
+    size_t zk_bound_bits = Cl.class_number_bound().nbits() + 256;
 
     // base_bits covers secrets like ip_scaled (ord * n * p) and responses (k + c*x)
     size_t base_bits = p_bits + n_bits + p_bits + q_bits; 
-    size_t safe_base = std::max((size_t)2000, base_bits + 512);
+    size_t safe_base = std::max(zk_bound_bits + 256, base_bits + 512);
 
     // last_bits covers quadratic terms like q^2 * k_i * k_j in masking
-    // k_i is approx 1300 bits (zk_bound), so k_i * k_j is 2600 bits.
-    size_t safe_last = std::max((size_t)4400, 2 * q_bits + 2600 + 512);
+    // k_i and k_j are up to zk_bound_bits, so k_i * k_j is 2 * zk_bound_bits.
+    size_t safe_last = std::max((size_t)4400, 2 * q_bits + 2 * zk_bound_bits + 512);
 
     std::vector<size_t> max_bitlen = {safe_base, safe_base, safe_base, safe_base, safe_last};
 

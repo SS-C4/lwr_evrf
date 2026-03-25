@@ -22,5 +22,6 @@ struct ExperimentConfig
  */
 static const std::vector<ExperimentConfig> experiments = {
     {"n=7000, q=350", 7000, 350},
-    {"n=1000, q=320", 1000, 320},
+    {"n=6000, q=400", 6000, 400},
+    {"n=3000, q=800", 3000, 800},
 };
