@@ -1,6 +1,9 @@
-cmake_minimum_required(VERSION 3.10.0)
+cmake_minimum_required(VERSION 3.14.0)
 project(lwr_evrf VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# ---- Dependencies ----
 
 # 1. GMP
 find_path(GMP_INCLUDE_DIR gmp.h
@@ -22,22 +25,41 @@ add_subdirectory(external/bicycl ${CMAKE_BINARY_DIR}/external/bicycl)
 # 4. OpenMP
 find_package(OpenMP REQUIRED)
 
-# 4. Source files
-set(SOURCES
-    main.cpp
-    src/ops.inl
-    src/proofs.inl
-    src/evrf.inl
-)
-add_executable(lwr_evrf ${SOURCES})
+# ---- Google Test & Google Benchmark via FetchContent ----
 
-target_include_directories(lwr_evrf PRIVATE
+include(FetchContent)
+
+FetchContent_Declare(
+    googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG        v1.14.0
+)
+
+FetchContent_Declare(
+    googlebenchmark
+    GIT_REPOSITORY https://github.com/google/benchmark.git
+    GIT_TAG        v1.8.3
+)
+
+# Prevent benchmark from building its own tests
+set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+# Prevent googletest from overriding compiler/linker settings on Windows
+set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+
+FetchContent_MakeAvailable(googletest googlebenchmark)
+
+# ---- Interface library for shared includes/links ----
+
+add_library(lwr_evrf_common INTERFACE)
+
+target_include_directories(lwr_evrf_common INTERFACE
     ${GMP_INCLUDE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/external/bicycl
     ${CMAKE_CURRENT_SOURCE_DIR}/external/go-lfs
+    ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_link_libraries(lwr_evrf PRIVATE
+target_link_libraries(lwr_evrf_common INTERFACE
     ${GMP_LIBRARY}
     OpenSSL::SSL
     OpenSSL::Crypto
@@ -46,4 +68,29 @@ target_link_libraries(lwr_evrf PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/external/go-lfs/lfs_wrapper.a
 )
 
+# ---- Tests ----
+
 enable_testing()
+
+add_executable(lwr_evrf_tests
+    test/test_all.cpp
+)
+target_link_libraries(lwr_evrf_tests PRIVATE lwr_evrf_common GTest::gtest_main)
+target_include_directories(lwr_evrf_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+include(GoogleTest)
+gtest_discover_tests(lwr_evrf_tests)
+
+# ---- Benchmarks ----
+
+add_executable(lwr_evrf_bench
+    bench/bench_all.cpp
+)
+target_link_libraries(lwr_evrf_bench PRIVATE lwr_evrf_common benchmark::benchmark_main)
+target_include_directories(lwr_evrf_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+# ---- eVRF Demo ----
+
+add_executable(evrf_demo examples/evrf_demo.cpp)
+target_link_libraries(evrf_demo PRIVATE lwr_evrf_common)
+target_include_directories(evrf_demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

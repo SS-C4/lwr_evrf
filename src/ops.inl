@@ -3,190 +3,185 @@
 
 namespace BICYCL
 {
-    size_t TABLE_W = 10;
+inline size_t TABLE_W = 10;
 
-    // Two table precomputation for NUPOW
-    // Algorithm 3.45 in Guide to Elliptic Curve Cryptography, Hankerson, Menezes, Vanstone
-    // Note: tab1 and tab2 must be allocated with size 2^TABLE_W
-    inline void nupow_precomp(
-        ClassGroup &C,
-        QFI *tab1,
-        QFI *tab2,
-        const QFI &f,
-        size_t exp_bits)
-    {
-        size_t tab_size = 1ULL << TABLE_W;
+// Two table precomputation for NUPOW
+// Algorithm 3.45 in Guide to Elliptic Curve Cryptography, Hankerson, Menezes, Vanstone
+// Note: tab1 and tab2 must be allocated with size 2^TABLE_W
+inline void nupow_precomp(const ClassGroup &C, QFI *tab1, QFI *tab2, const QFI &f, size_t exp_bits)
+{
+    size_t tab_size = 1ULL << TABLE_W;
 
-        size_t d, e;
-        d = (exp_bits + TABLE_W - 1) / TABLE_W;
-        e = (d + 1) / 2;
+    size_t d, e;
+    d = (exp_bits + TABLE_W - 1) / TABLE_W;
+    e = (d + 1) / 2;
 
 #pragma omp parallel for
-        for (size_t i = 0; i < tab_size; i++)
+    for (size_t i = 0; i < tab_size; i++)
+    {
+        Mpz exp(0ul);
+        for (size_t j = 0; j < TABLE_W; j++)
         {
-            Mpz exp(0ul);
-            for (size_t j = 0; j < TABLE_W; j++)
-            {
-                if (i & (1 << j))
-                    exp.setbit(j * d);
-            }
+            if (i & (1 << j))
+                exp.setbit(j * d);
+        }
 
-            C.nupow(tab1[i], f, exp);
-            Mpz exp2;
-            exp2.setbit(e);
-            C.nupow(tab2[i], tab1[i], exp2);
+        C.nupow(tab1[i], f, exp);
+        Mpz exp2;
+        exp2.setbit(e);
+        C.nupow(tab2[i], tab1[i], exp2);
+    }
+}
+
+inline void nupow_omp_2t(const ClassGroup &C, QFI &r, const QFI &f, const Mpz &n, size_t t, uint8_t w, const QFI *tab1,
+                         const QFI *tab2)
+{
+    if (n.is_zero())
+    {
+        r = C.one();
+        return;
+    }
+
+    bool is_neg = (n.sgn() < 0);
+    Mpz n_abs;
+    if (is_neg)
+    {
+        n_abs = n;
+        n_abs.neg();
+    }
+    else
+    {
+        n_abs = n;
+    }
+
+    int d, e;
+    d = (t + w - 1) / w;
+    e = (d + 1) / 2;
+
+    Mpz n_blocks[w], running_n;
+    running_n = n_abs;
+
+    for (int i = 0; i < w; i++)
+    {
+        Mpz::mod2k(n_blocks[i], running_n, d);
+        Mpz::divby2k(running_n, running_n, d);
+    }
+
+    size_t first_exps[e];
+    size_t second_exps[e];
+    QFI r_updates;
+
+    for (int i = e - 1; i >= 0; i--)
+    {
+        first_exps[i] = 0;
+        second_exps[i] = 0;
+
+        for (int j = 0; j < w; j++)
+        {
+            first_exps[i] += (n_blocks[j].extract_bits(i, 1) << j);
+            second_exps[i] += (n_blocks[j].extract_bits(i + e, 1) << j);
         }
     }
 
-    inline void nupow_omp_2t(
-        ClassGroup &C,
-        QFI &r,
-        const QFI &f,
-        const Mpz &n,
-        size_t t,
-        uint8_t w,
-        const QFI *tab1,
-        const QFI *tab2)
+    std::vector<QFI> all_r_updates(e);
+
+#pragma omp parallel for if(!omp_in_parallel())
+    for (int i = 0; i < e; i++)
     {
-        if (n.is_zero())
+        C.nucomp(all_r_updates[i], tab1[first_exps[i]], tab2[second_exps[i]]);
+    }
+
+    r = all_r_updates[e - 1];
+
+    for (int i = e - 2; i >= 0; i--)
+    {
+        C.nudupl(r, r);
+        C.nucomp(r, r, all_r_updates[i]);
+    }
+
+    if (is_neg)
+    {
+        // Inverse of QFI (a, b, c) is (a, -b, c)
+        Mpz neg_b(r.b());
+        neg_b.neg();
+        r = QFI(r.a(), neg_b, r.c());
+    }
+}
+
+// Optimized Pippenger bucketing method with precomputation
+// Note: tab must be allocated with size len * ceil(log_q(r))
+inline void msm_precomp(const ClassGroup &C, QFI *tab, const QFI *P, const size_t len, const size_t rbits,
+                        const size_t c)
+{
+    // Compute q^j P_i for j=0,...,h-1 and i=0,...,len-1
+    size_t q = (1UL << c);
+    size_t h = (size_t)ceil(rbits / log2(q));
+
+#pragma omp parallel for
+    for (size_t i = 0; i < len; i++)
+    {
+        tab[i * h] = P[i];
+        for (size_t j = 1; j < h; j++)
         {
-            r = C.one();
+            C.nupow(tab[i * h + j], tab[i * h + j - 1], Mpz(q));
         }
-        else
+    }
+}
+
+inline void msm_pipp(const ClassGroup &C, QFI &res, const size_t len, const QFI *P, const Mpz *a, const size_t rbits,
+                     const size_t c, const QFI *tab)
+{
+    size_t q = (1UL << c);
+    size_t h = (size_t)ceil(rbits / log2(q));
+
+    // Partition scalars into base-q digits
+    Mpz a_digits[len * h];
+#pragma omp parallel for
+    for (size_t i = 0; i < len; i++)
+    {
+        Mpz running_a = a[i];
+        for (size_t j = 0; j < h; j++)
         {
-            int d, e;
-            d = (t + w - 1) / w;
-            e = (d + 1) / 2;
-
-            Mpz n_blocks[w], running_n;
-            running_n = n;
-
-            for (int i = 0; i < w; i++)
-            {
-                Mpz::mod2k(n_blocks[i], running_n, d);
-                Mpz::divby2k(running_n, running_n, d);
-            }
-
-            size_t first_exps[e];
-            size_t second_exps[e];
-            QFI r_updates;
-
-            for (int i = e - 1; i >= 0; i--)
-            {
-                first_exps[i] = 0;
-                second_exps[i] = 0;
-
-                for (int j = 0; j < w; j++)
-                {
-                    first_exps[i] += (n_blocks[j].extract_bits(i, 1) << j);
-                    second_exps[i] += (n_blocks[j].extract_bits(i + e, 1) << j);
-                }
-            }
-
-            for (int i = e - 1; i >= 0; i--)
-            {
-#pragma omp parallel sections num_threads(2)
-                {
-#pragma omp section
-                    {
-                        C.nucomp(r_updates, tab1[first_exps[i]], tab2[second_exps[i]]);
-                    }
-#pragma omp section
-                    {
-                        C.nudupl(r, r);
-                    }
-                }
-                C.nucomp(r, r, r_updates);
-            }
+            Mpz::mod2k(a_digits[i * h + j], running_a, c);
+            Mpz::divby2k(running_a, running_a, c);
         }
     }
 
-    // Optimized Pippenger bucketing method with precomputation
-    // Note: tab must be allocated with size len * ceil(log_q(r))
-    inline void msm_precomp(
-        ClassGroup &C,
-        QFI *tab,
-        const QFI *P,
-        const size_t len,
-        const size_t rbits,
-        const size_t c)
-    {
-        // Compute q^j P_i for j=0,...,h-1 and i=0,...,len-1
-        size_t q = (1UL << c);
-        size_t h = (size_t)ceil(rbits / log2(q));
+    std::vector<QFI> buckets(q);
+    for (size_t k = 0; k < q; k++)
+        buckets[k] = C.one(); // identity element
 
-#pragma omp parallel for
-        for (size_t i = 0; i < len; i++)
+    // Sort precomputed points into buckets by corresponding digit
+    std::vector<std::vector<size_t>> bucket_indices(q);
+    for (size_t i = 0; i < len; i++)
+    {
+        for (size_t j = 0; j < h; j++)
         {
-            tab[i * h] = P[i];
-            for (size_t j = 1; j < h; j++)
-            {
-                C.nupow(tab[i * h + j], tab[i * h + j - 1], Mpz(q));
-            }
+            size_t digit = a_digits[i * h + j].extract_bits(c, c + 1);
+            if (digit != 0)
+                bucket_indices[digit].push_back(i * h + j);
         }
     }
 
-    inline void msm_pipp(
-        ClassGroup &C,
-        QFI &res,
-        const size_t len,
-        const QFI *P,
-        const Mpz *a,
-        const size_t rbits,
-        const size_t c,
-        const QFI *tab)
+#pragma omp parallel for
+    for (size_t k = 1; k < q; k++)
     {
-        size_t q = (1UL << c);
-        size_t h = (size_t)ceil(rbits / log2(q));
-
-        // Partition scalars into base-q digits
-        Mpz a_digits[len * h];
-#pragma omp parallel for
-        for (size_t i = 0; i < len; i++)
+        for (size_t idx : bucket_indices[k])
         {
-            Mpz running_a = a[i];
-            for (size_t j = 0; j < h; j++)
-            {
-                Mpz::mod2k(a_digits[i * h + j], running_a, c);
-                Mpz::divby2k(running_a, running_a, c);
-            }
+            C.nucomp(buckets[k], buckets[k], tab[idx]);
         }
-
-        std::vector<QFI> buckets(q);
-        for (size_t k = 0; k < q; k++)
-            buckets[k] = C.one(); // identity element
-
-        // Sort precomputed points into buckets by corresponding digit
-        std::vector<std::vector<size_t>> bucket_indices(q);
-        for (size_t i = 0; i < len; i++)
-        {
-            for (size_t j = 0; j < h; j++)
-            {
-                size_t digit = a_digits[i * h + j].extract_bits(c, c + 1);
-                if (digit != 0)
-                    bucket_indices[digit].push_back(i * h + j);
-            }
-        }
-
-#pragma omp parallel for
-        for (size_t k = 1; k < q; k++)
-        {
-            for (size_t idx : bucket_indices[k])
-            {
-                C.nucomp(buckets[k], buckets[k], tab[idx]);
-            }
-        }
-
-        // Subsum accumulation Algorithm 1
-        QFI tmp = C.one();
-        QFI tmp1 = C.one();
-        for (size_t i = q - 1; i >= 1; i--)
-        {
-            C.nucomp(tmp, tmp, buckets[i]);
-            C.nucomp(tmp1, tmp1, tmp);
-        }
-
-        res = tmp1;
     }
+
+    // Subsum accumulation Algorithm 1
+    QFI tmp = C.one();
+    QFI tmp1 = C.one();
+    for (size_t i = q - 1; i >= 1; i--)
+    {
+        C.nucomp(tmp, tmp, buckets[i]);
+        C.nucomp(tmp1, tmp1, tmp);
+    }
+
+    res = tmp1;
+}
 
 } // namespace BICYCL

@@ -2,140 +2,162 @@
 #define PROOFS_HPP
 
 #include "bicycl.hpp"
+#include "ops.hpp"
 
 namespace BICYCL
 {
-    // w = u^x and x is public
-    // If u is not set, w = g^x
-    // PoE
-    class PoEProof
-    {
-    protected:
-        ClassGroup C;
-        QFI gen;
+// w = u^x and x is public
+// If u is not set, w = g^x
+// PoE
+class PoEProof
+{
+  protected:
+    ClassGroup C;
+    QFI gen;
 
-        Mpz x;
-        QFI u, w, Q;
+    Mpz x;
+    QFI u, w, Q;
 
-        QFI *tab1, *tab2; // for nupow with precomputation
-        size_t max_bitlen; // for nupow with precomputation
+    QFI *tab1, *tab2;  // for nupow with precomputation
+    size_t max_bitlen; // for nupow with precomputation
 
-    public:
-        PoEProof(const ClassGroup &C, const QFI &gen, const size_t max_bitlen);
-        void prove(const Mpz &x, const QFI &w);
-        void prove(const Mpz &x, const QFI &u, const QFI &w);
-        bool verify();
-    };
+  public:
+    PoEProof(const ClassGroup &C, const QFI &gen, const size_t max_bitlen);
+    void prove(const Mpz &x, const QFI &w);
+    void prove(const Mpz &x, const QFI &u, const QFI &w);
+    bool verify();
+};
 
-    // w = g^x and proof is ZK
-    // ZKPoKRep
-    class ZKPoKRePProof
-    {
-    protected:
-        ClassGroup C;
-        QFI gen;
-        Mpz x, k, r;
-        QFI w, A, Q;
+class PoEVecProof
+{
+  protected:
+    ClassGroup C;
+    QFI gen;
+    std::vector<QFI> gen_list; // g_i = g^{k_i}
 
-        QFI *tab1, *tab2; // for nupow with precomputation
-        size_t max_bitlen; // for nupow with precomputation
+    std::vector<Mpz> k; // k_i
+    std::vector<Mpz> x; // x_i
+    QFI u, w, Q;
 
-    public:
-        ZKPoKRePProof(const ClassGroup &C, const QFI &gen, const size_t max_bitlen);
-        void prove(RandGen &randgen, const Mpz &x, const QFI &w);
-        bool verify();
-    };
+    QFI *tab1, *tab2;  // for nupow with precomputation
+    size_t max_bitlen; // for nupow with precomputation
 
-    // w = g1^x1 * g2^x2 * ... and sum_{i,j} a_i x_i x_j = 0 and proof is ZK
-    // ZKQuad
-    class ZKQuadProof
-    {
-    protected:
-        ClassGroup C;
-        std::vector<QFI> gen;
-        std::vector<Mpz> x, k, r;
-        std::vector<std::tuple<size_t, size_t, Mpz>> a;
-        QFI w, A, Y, B, Q, Qy;
+  public:
+    PoEVecProof(const ClassGroup &C, const QFI &gen, const std::vector<Mpz> &k, const size_t max_bitlen,
+                QFI *precomp_tab1 = nullptr, QFI *precomp_tab2 = nullptr);
+    void prove(const std::vector<Mpz> &x, const QFI &u, const QFI &w);
+    bool verify();
+};
 
-        std::vector<QFI*> tab1, tab2; // for nupow with precomputation
-        std::vector<size_t> max_bitlen; // for nupow with precomputation
+// w = g^x and proof is ZK
+// ZKPoKRep
+class ZKPoKRePProof
+{
+  protected:
+    ClassGroup C;
+    QFI gen;
+    Mpz x, k, r;
+    QFI w, A, Q;
 
-    public:
-        ZKQuadProof(const ClassGroup &C, const std::vector<QFI> &gen, const std::vector<size_t> &max_bitlen);
-        void prove(RandGen &randgen, const std::vector<Mpz> &x, const QFI &w, const std::vector<std::tuple<size_t, size_t, Mpz>> &a);
-        bool verify();
-    };
+    QFI *tab1, *tab2;  // for nupow with precomputation
+    size_t max_bitlen; // for nupow with precomputation
 
-    // X_t = prod_j g_j^{x_{t,j}} for t in [m] and sum a^{t,t'}_{j,j'} x_{t,j} x_{t',j'} = 0
-    // ZKQuad2: degree-2 equations over multiple commitments
-    class ZKQuad2Proof
-    {
-    protected:
-        ClassGroup C;
-        std::vector<QFI> gen;              // g_1, ..., g_{N+1} (N = max_t n_t)
-        size_t m;                          // number of commitments
-        std::vector<size_t> nt;            // n_t for each commitment t
+  public:
+    ZKPoKRePProof(const ClassGroup &C, const QFI &gen, const size_t max_bitlen);
+    void prove(RandGen &randgen, const Mpz &x, const QFI &w);
+    bool verify();
+};
 
-        std::vector<std::vector<Mpz>> x;   // x[t][j] witness values
-        std::vector<std::vector<Mpz>> k;   // k[t][j] random values
-        std::vector<std::tuple<size_t, size_t, size_t, size_t, Mpz>> a; // (t, t', j, j', a_val)
+// w = g1^x1 * g2^x2 * ... and sum_{i,j} a_i x_i x_j = 0 and proof is ZK
+// ZKQuad
+class ZKQuadProof
+{
+  protected:
+    ClassGroup C;
+    std::vector<QFI> gen;
+    std::vector<Mpz> x, k, r;
+    std::vector<std::tuple<size_t, size_t, Mpz>> a;
+    QFI w, A, Y, B, Q, Qy;
 
-        std::vector<QFI> Xcomm;            // X_t commitments
-        std::vector<QFI> Acomm;            // A_t
-        QFI Y, Bcomm;                      // Y and B
-        std::vector<QFI> Qcomm;            // Q_t
-        QFI Qy;                            // Q_Y
-        std::vector<std::vector<Mpz>> r;   // r[t][j]
-        Mpz r_last;                        // r_{N+1}
+    std::vector<QFI *> tab1, tab2;  // for nupow with precomputation
+    std::vector<size_t> max_bitlen; // for nupow with precomputation
 
-        std::vector<QFI*> tab1, tab2;      // for nupow with precomputation
-        std::vector<size_t> max_bitlen;    // per generator
+  public:
+    ZKQuadProof(const ClassGroup &C, const std::vector<QFI> &gen, const std::vector<size_t> &max_bitlen);
+    void prove(RandGen &randgen, const std::vector<Mpz> &x, const QFI &w,
+               const std::vector<std::tuple<size_t, size_t, Mpz>> &a);
+    bool verify();
+};
 
-    public:
-        ZKQuad2Proof(const ClassGroup &C, const std::vector<QFI> &gen,
-                     const std::vector<size_t> &max_bitlen, const std::vector<size_t> &nt);
-        void prove(RandGen &randgen,
-                   const std::vector<std::vector<Mpz>> &x,
-                   const std::vector<QFI> &X,
-                   const std::vector<std::tuple<size_t, size_t, size_t, size_t, Mpz>> &a);
-        bool verify();
-    };
+// X_t = prod_j g_j^{x_{t,j}} for t in [m] and sum a^{t,t'}_{j,j'} x_{t,j} x_{t',j'} = 0
+// ZKQuad2: degree-2 equations over multiple commitments
+class ZKQuad2Proof
+{
+  protected:
+    ClassGroup C;
+    std::vector<QFI> gen;   // g_1, ..., g_{N+1} (N = max_t n_t)
+    size_t m;               // number of commitments
+    std::vector<size_t> nt; // n_t for each commitment t
 
-    // wc = gc^x and wec = gec^(x mod ord) for CL and EC and proof is ZK
-    // PoLink
-    class PoLinkProof
-    {
-    protected:
-        ClassGroup C;
-        QFI gc;
+    std::vector<std::vector<Mpz>> x;                                // x[t][j] witness values
+    std::vector<std::vector<Mpz>> k;                                // k[t][j] random values
+    std::vector<std::tuple<size_t, size_t, size_t, size_t, Mpz>> a; // (t, t', j, j', a_val)
 
-        Mpz x, k, r;
-        QFI wc, Ac, Qc;
-        ECPoint wec, Aec;
+    std::vector<QFI> Xcomm;          // X_t commitments
+    std::vector<QFI> Acomm;          // A_t
+    QFI Y, Bcomm;                    // Y and B
+    std::vector<QFI> Qcomm;          // Q_t
+    QFI Qy;                          // Q_Y
+    std::vector<std::vector<Mpz>> r; // r[t][j]
+    Mpz r_last;                      // r_{N+1}
 
-        QFI *tab1, *tab2; // for nupow with precomputation
-        size_t max_bitlen; // for nupow with precomputation
+    std::vector<QFI *> tab1, tab2;  // for nupow with precomputation
+    std::vector<size_t> max_bitlen; // per generator
 
-    public:
-        PoLinkProof(const ClassGroup &C, const QFI &gc, const ECGroup &EC, const size_t max_bitlen);
-        void prove(RandGen &randgen, const Mpz &x, const QFI &wc, const ECGroup &EC, const ECPoint &wec);
-        bool verify(const ECGroup &EC);
-    };
+  public:
+    ZKQuad2Proof(const ClassGroup &C, const std::vector<QFI> &gen, const std::vector<size_t> &max_bitlen,
+                 const std::vector<size_t> &nt, QFI *precomp_tab1 = nullptr, QFI *precomp_tab2 = nullptr);
+    void prove(RandGen &randgen, const std::vector<std::vector<Mpz>> &x, const std::vector<QFI> &X,
+               const std::vector<std::tuple<size_t, size_t, size_t, size_t, Mpz>> &a);
+    bool verify();
+};
 
-    // wec = gec^x for EC and proof is ZK
-    // SchnorrEC
-    class SchnorrECProof
-    {
-    protected:
-        Mpz x, k, r;
-        ECPoint wec, Aec;
+// wc = gc^x and wec = gec^(x mod ord) for CL and EC and proof is ZK
+// PoLink
+class PoLinkProof
+{
+  protected:
+    ClassGroup C;
+    QFI gc;
 
-    public:
-        SchnorrECProof(const ECGroup &EC);
-        void prove(RandGen &randgen, const Mpz &x, const ECGroup &EC, const ECPoint &wec);
-        bool verify(const ECGroup &EC);
-    };
-}
+    Mpz x, k, r;
+    QFI wc, Ac, Qc;
+    ECPoint wec, Aec;
+
+    QFI *tab1, *tab2;  // for nupow with precomputation
+    size_t max_bitlen; // for nupow with precomputation
+
+  public:
+    PoLinkProof(const ClassGroup &C, const QFI &gc, const ECGroup &EC, const size_t max_bitlen,
+                QFI *precomp_tab1 = nullptr, QFI *precomp_tab2 = nullptr);
+    void prove(RandGen &randgen, const Mpz &x, const QFI &wc, const ECGroup &EC, const ECPoint &wec);
+    bool verify(const ECGroup &EC);
+};
+
+// wec = gec^x for EC and proof is ZK
+// SchnorrEC
+class SchnorrECProof
+{
+  protected:
+    Mpz x, k, r;
+    ECPoint wec, Aec;
+
+  public:
+    SchnorrECProof(const ECGroup &EC);
+    void prove(RandGen &randgen, const Mpz &x, const ECGroup &EC, const ECPoint &wec);
+    bool verify(const ECGroup &EC);
+};
+} // namespace BICYCL
 
 #include "proofs.inl"
 

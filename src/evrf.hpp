@@ -1,47 +1,86 @@
 #ifndef EVRF_HPP
 #define EVRF_HPP
 
+#include <optional>
+
 #include "bicycl.hpp"
+#include "external/go-lfs/lfs_wrapper.h"
+#include "proofs.hpp"
+#include <sstream>
+#include <string>
 
 namespace BICYCL
 {
-    // Parameter class for eVRF configuration
-    struct eVRFParams
+// Parameter class for eVRF configuration
+struct eVRFParams
+{
+    size_t n; // Vector dimension
+    Mpz p;    // Hash output modulus (H(x) values in Z_p)
+    Mpz q;    // Key modulus / rounding modulus (k in Z_q, q multiple of p)
+
+    eVRFParams(size_t n, const Mpz &p, const Mpz &q) : n(n), p(p), q(q)
     {
-        const size_t n;  // Vector dimension / parameter n
-        const size_t p;  // Parameter p
-        const size_t q;  // Parameter q
-        
-        eVRFParams(size_t n = 0, size_t p = 0, size_t q = 0)
-            : n(n), p(p), q(q) {}
-    };
+    }
+};
 
-    // wec = gec^{F_k(x)} and proof is ZK
-    // F_k(x) = floor(ord * <H(x), k> / q) mod ord
-    // where H(x) is hash to vector, k is secret key vector
-    class eVRF
-    {
-    protected:
-        eVRFParams params;
-        ClassGroup C;
-        QFI gc;
+// eVRF: proves Y_ec = g_ec^{F_k(x)} where
+//   F_k(x) = floor(ord * <H(x), k> / q) mod ord
+//   ord = EC group order, H(x) hash to Z_p^n, k in Z_q^n
+//
+// Protocol:
+//   1. PoHP (PoEVec): prove C = g_1^{ord * <H(x), k>}
+//   2. Four-square decomposition: a_1^2+a_2^2+a_3^2+a_4^2 = r*(q-r)
+//      where r = (ord * <H(x), k>) mod q
+//   3. ZKQuad2: prove the quadratic relation over commitments
+//      X_0 = C, X_1 = prod g_j^{a_j}, X_2 = g_1^d, X_3 = g_1^1 (dummy)
+//   4. PoLink: link X_2 = g_1^d to Y_ec = g_ec^d
+class eVRF
+{
+  protected:
+    eVRFParams params;
+    ClassGroup Cl;
+    QFI gc;                    // g_1 (main CL generator)
+    std::vector<QFI> quad_gen; // [g_1, g_2, g_3, g_4, g_constraint]
 
-        ECPoint wec;
-        std::vector<QFI> gk;
-        std::vector<Mpz> x, k;
+    ECPoint wec;         // Y_ec
+    std::vector<Mpz> hx; // H(x) hash values
+    std::vector<Mpz> k;  // secret key
 
-        PoEProof poe_proof;
-        ZKQuadProof quad_proof;
-        PoLinkProof link_proof;
+    // Precomputed tables for the base generator gc (g_1)
+    size_t gc_max_bitlen;
+    QFI *gc_tab1;
+    QFI *gc_tab2;
 
-    public:
-        eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc, size_t max_bitlen);
-        void prove(RandGen &randgen,
-                   const std::vector<Mpz> &x, const std::vector<QFI> &gk, const ECPoint &wec, const ECGroup &EC,
-                   const std::vector<Mpz> &k);
-        bool verify(const std::vector<QFI> &x, const std::vector<QFI> &gk, const ECPoint &wec, const ECGroup &EC);
-    };
-}
+    // Intermediate values
+    Mpz ip_scaled;            // ord * <H(x), k>
+    Mpz d_val;                // floor(ip_scaled / q)
+    Mpz r_val;                // ip_scaled mod q
+    std::vector<Mpz> four_sq; // [a_1, a_2, a_3, a_4]
+
+    // Commitments
+    QFI Ccomm; // C = g_1^{ip_scaled}
+
+    // Sub-proofs
+    std::optional<PoEVecProof> pohp_proof;   // Step 1
+    std::optional<ZKQuad2Proof> quad2_proof; // Step 3
+    std::optional<PoLinkProof> link_proof;   // Step 4
+
+  public:
+    // quad_gen: [g_1, g_2, g_3, g_4, g_constraint] (5 generators for ZKQuad2)
+    // k: secret key vector
+    eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
+         const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen);
+    ~eVRF();
+
+    // hx: H(x) hash values, wec: Y_ec = g_ec^{F_k(x)}
+    void prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGroup &EC, const ECPoint &wec);
+    bool verify(const ECGroup &EC);
+};
+
+// Utility: decompose m into four squares m = a1^2 + a2^2 + a3^2 + a4^2
+std::vector<Mpz> four_square_decompose(RandGen &randgen, const Mpz &m);
+
+} // namespace BICYCL
 
 #include "evrf.inl"
 
