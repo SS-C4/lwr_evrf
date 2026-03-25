@@ -3,6 +3,8 @@
 
 #include "bicycl.hpp"
 #include "ops.hpp"
+#include <vector>
+#include <tuple>
 
 namespace BICYCL
 {
@@ -116,7 +118,8 @@ class ZKQuad2Proof
 
   public:
     ZKQuad2Proof(const ClassGroup &C, const std::vector<QFI> &gen, const std::vector<size_t> &max_bitlen,
-                 const std::vector<size_t> &nt, QFI *precomp_tab1 = nullptr, QFI *precomp_tab2 = nullptr);
+                 const std::vector<size_t> &nt, const std::vector<QFI *> &precomp_tab1 = {},
+                 const std::vector<QFI *> &precomp_tab2 = {});
     void prove(RandGen &randgen, const std::vector<std::vector<Mpz>> &x, const std::vector<QFI> &X,
                const std::vector<std::tuple<size_t, size_t, size_t, size_t, Mpz>> &a);
     bool verify();

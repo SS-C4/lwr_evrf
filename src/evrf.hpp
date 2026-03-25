@@ -46,10 +46,10 @@ class eVRF
     std::vector<Mpz> hx; // H(x) hash values
     std::vector<Mpz> k;  // secret key
 
-    // Precomputed tables for the base generator gc (g_1)
+    // Precomputed tables for all generators (gc and quad_gen)
     size_t gc_max_bitlen;
-    QFI *gc_tab1;
-    QFI *gc_tab2;
+    std::vector<QFI *> quad_tab1;
+    std::vector<QFI *> quad_tab2;
 
     // Intermediate values
     Mpz ip_scaled;            // ord * <H(x), k>

@@ -1,4 +1,5 @@
 #include "proofs.hpp"
+#include <iostream>
 
 namespace BICYCL
 {
@@ -383,7 +384,7 @@ inline bool ZKQuadProof::verify()
 // ZKQuad2
 inline ZKQuad2Proof::ZKQuad2Proof(const ClassGroup &C, const std::vector<QFI> &gen,
                                   const std::vector<size_t> &max_bitlen, const std::vector<size_t> &nt,
-                                  QFI *precomp_tab1, QFI *precomp_tab2)
+                                  const std::vector<QFI *> &precomp_tab1, const std::vector<QFI *> &precomp_tab2)
     : C(C), gen(gen), max_bitlen(max_bitlen), m(nt.size()), nt(nt)
 {
     this->C.class_number_bound();
@@ -415,10 +416,11 @@ inline ZKQuad2Proof::ZKQuad2Proof(const ClassGroup &C, const std::vector<QFI> &g
     this->tab2.resize(N + 1);
     for (size_t i = 0; i <= N; ++i)
     {
-        if (i == 0 && precomp_tab1 != nullptr && precomp_tab2 != nullptr)
+        if (i < precomp_tab1.size() && i < precomp_tab2.size() && precomp_tab1[i] != nullptr &&
+            precomp_tab2[i] != nullptr)
         {
-            this->tab1[i] = precomp_tab1;
-            this->tab2[i] = precomp_tab2;
+            this->tab1[i] = precomp_tab1[i];
+            this->tab2[i] = precomp_tab2[i];
         }
         else
         {
@@ -471,16 +473,16 @@ inline void ZKQuad2Proof::prove(RandGen &randgen, const std::vector<std::vector<
         Mpz::mul(term3, term3, a_val);
         Mpz::add(k_last, k_last, term3);
     }
-    
-
 
     std::vector<std::tuple<size_t, size_t>> flat_idx;
-    for (size_t t = 0; t < m; ++t) {
-        for (size_t j = 0; j < nt[t]; ++j) {
+    for (size_t t = 0; t < m; ++t)
+    {
+        for (size_t j = 0; j < nt[t]; ++j)
+        {
             flat_idx.push_back({t, j});
         }
     }
-    
+
     std::vector<QFI> A_tmps(flat_idx.size());
 
 #pragma omp parallel
@@ -504,10 +506,9 @@ inline void ZKQuad2Proof::prove(RandGen &randgen, const std::vector<std::vector<
         }
     }
 
-
-
     Acomm.resize(m);
-    for (size_t t = 0; t < m; ++t) Acomm[t] = C.one();
+    for (size_t t = 0; t < m; ++t)
+        Acomm[t] = C.one();
 
     for (size_t i = 0; i < flat_idx.size(); ++i)
     {
@@ -515,13 +516,9 @@ inline void ZKQuad2Proof::prove(RandGen &randgen, const std::vector<std::vector<
         C.nucomp(Acomm[t], Acomm[t], A_tmps[i]);
     }
 
-
-
     // Step 2: Fiat-Shamir challenge
     Mpz l = hash_to_prime(Acomm, Xcomm, Y, Bcomm);
     Mpz c = hash(l);
-
-
 
     // Step 3: For each t, j: s_{t,j} = k_{t,j} + c*x_{t,j}, write as q_{t,j}*l + r_{t,j}
     std::vector<std::vector<Mpz>> qs(m);
@@ -542,8 +539,6 @@ inline void ZKQuad2Proof::prove(RandGen &randgen, const std::vector<std::vector<
     Mpz::addmul(s_last, x_last, c);
     Mpz::fdiv_qr(q_last_val, r_last, s_last, l);
 
-
-
     std::vector<QFI> Q_tmps(flat_idx.size());
 
 #pragma omp parallel
@@ -563,7 +558,8 @@ inline void ZKQuad2Proof::prove(RandGen &randgen, const std::vector<std::vector<
     }
 
     Qcomm.resize(m);
-    for (size_t t = 0; t < m; ++t) Qcomm[t] = C.one();
+    for (size_t t = 0; t < m; ++t)
+        Qcomm[t] = C.one();
 
     for (size_t i = 0; i < flat_idx.size(); ++i)
     {
@@ -580,8 +576,10 @@ inline bool ZKQuad2Proof::verify()
     Mpz c = hash(l);
 
     std::vector<std::tuple<size_t, size_t>> flat_idx;
-    for (size_t t = 0; t < m; ++t) {
-        for (size_t j = 0; j < nt[t]; ++j) {
+    for (size_t t = 0; t < m; ++t)
+    {
+        for (size_t j = 0; j < nt[t]; ++j)
+        {
             flat_idx.push_back({t, j});
         }
     }
