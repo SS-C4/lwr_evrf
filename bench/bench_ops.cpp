@@ -55,7 +55,7 @@ static void BM_NuPowPrecomp(benchmark::State &state)
 
     for (auto _ : state)
     {
-        BICYCL::nupow_omp_2t(Cl, r, f, exp, bitlen, BICYCL::TABLE_W, tab1, tab2);
+        BICYCL::nupow_fast(Cl, r, f, exp, bitlen, BICYCL::TABLE_W, tab1, tab2);
         f = r;
     }
 

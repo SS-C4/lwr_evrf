@@ -56,7 +56,7 @@ inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGr
     Mpz::mul(ip_scaled, ord, ip);
 
     // Compute C = g_1^{ip_scaled}
-    BICYCL::nupow_omp_2t(Cl, Ccomm, gc, ip_scaled, gc_max_bitlen, BICYCL::TABLE_W, quad_tab1[0], quad_tab2[0]);
+    BICYCL::nupow_fast(Cl, Ccomm, gc, ip_scaled, gc_max_bitlen, BICYCL::TABLE_W, quad_tab1[0], quad_tab2[0]);
 
     // PoEVec exponents: ord * H(x)_i for each i
     std::vector<Mpz> pohp_x(hx.size());
@@ -136,12 +136,12 @@ inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGr
     for (size_t j = 0; j < 4; ++j)
     {
         QFI tmp;
-        BICYCL::nupow_omp_2t(Cl, tmp, quad_gen[j], four_sq[j], gc_max_bitlen, BICYCL::TABLE_W, quad_tab1[j],
-                             quad_tab2[j]);
+        BICYCL::nupow_fast(Cl, tmp, quad_gen[j], four_sq[j], gc_max_bitlen, BICYCL::TABLE_W, quad_tab1[j],
+                           quad_tab2[j]);
         Cl.nucomp(Xcomm[1], Xcomm[1], tmp);
     }
     // X_2 = g_1^d
-    BICYCL::nupow_omp_2t(Cl, Xcomm[2], gc, d_val, gc_max_bitlen, BICYCL::TABLE_W, quad_tab1[0], quad_tab2[0]);
+    BICYCL::nupow_fast(Cl, Xcomm[2], gc, d_val, gc_max_bitlen, BICYCL::TABLE_W, quad_tab1[0], quad_tab2[0]);
     // X_3 = g_1^1 (dummy)
     Xcomm[3] = gc; // g_1^1 = g_1
 

@@ -61,7 +61,7 @@ inline void PoEProof::prove(const Mpz &x, const QFI &w)
 
     Mpz q, r;
     Mpz::fdiv_qr(q, r, x, l);
-    BICYCL::nupow_omp_2t(C, Q, gen, q, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
+    BICYCL::nupow_fast(C, Q, gen, q, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
 }
 
 inline void PoEProof::prove(const Mpz &x, const QFI &u, const QFI &w)
@@ -88,8 +88,8 @@ inline bool PoEProof::verify()
         Mpz::mod(r, x, l);
 
         QFI Ql, gr;
-        C.nupow(Ql, Q, l);
-        C.nupow(gr, gen, r);
+        C.nupow(Ql, Q, l); // Base Q has no precomputed tables
+        nupow_fast(C, gr, gen, r, max_bitlen, BICYCL::TABLE_W, tab1, tab2, true);
 
         lhs = w;
         C.nucomp(rhs, Ql, gr);
@@ -103,7 +103,11 @@ inline bool PoEProof::verify()
         Mpz::mod(r, x, l);
 
         QFI Ql, ur;
-        C.nupow(Ql, Q, l);
+        C.nupow(Ql, Q, l); // Base Q has no precomputed tables
+        // ur = u^r. PoEProof doesn't have tables for u by default, only for gen.
+        // Wait, if PoEProof was created with u, it might not have tables.
+        // Looking at PoEProof::prove(x, u, w), it uses C.nupow(Q, u, q).
+        // So we keep C.nupow for ur as well.
         C.nupow(ur, u, r);
 
         lhs = w;
@@ -138,7 +142,7 @@ inline PoEVecProof::PoEVecProof(const ClassGroup &C, const QFI &gen, const std::
     gen_list.resize(k.size());
     for (size_t i = 0; i < k.size(); ++i)
     {
-        BICYCL::nupow_omp_2t(C, gen_list[i], gen, k[i], max_bitlen, BICYCL::TABLE_W, tab1, tab2);
+        BICYCL::nupow_fast(C, gen_list[i], gen, k[i], max_bitlen, BICYCL::TABLE_W, tab1, tab2);
     }
 }
 
@@ -160,7 +164,7 @@ inline void PoEVecProof::prove(const std::vector<Mpz> &x, const QFI &u, const QF
     }
 
     // Q = g^{sum_i k_i * q_i}
-    BICYCL::nupow_omp_2t(C, Q, gen, sum_kq, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
+    BICYCL::nupow_fast(C, Q, gen, sum_kq, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
 }
 
 inline bool PoEVecProof::verify()
@@ -211,7 +215,7 @@ inline void ZKPoKRePProof::prove(RandGen &randgen, const Mpz &x, const QFI &w)
     this->w = w;
 
     this->k = randgen.random_mpz(zk_bound(C));
-    BICYCL::nupow_omp_2t(C, A, gen, k, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
+    BICYCL::nupow_fast(C, A, gen, k, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
 
     Mpz l = hash_to_prime(A, w);
     Mpz c = hash(l);
@@ -221,7 +225,7 @@ inline void ZKPoKRePProof::prove(RandGen &randgen, const Mpz &x, const QFI &w)
     Mpz::addmul(s, x, c);
 
     Mpz::fdiv_qr(q, r, s, l);
-    BICYCL::nupow_omp_2t(C, Q, gen, q, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
+    BICYCL::nupow_fast(C, Q, gen, q, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
     this->r = r;
 }
 
@@ -235,8 +239,8 @@ inline bool ZKPoKRePProof::verify()
     C.nucomp(lhs, lhs, A);
 
     QFI Ql, gr;
-    C.nupow(Ql, Q, l);
-    C.nupow(gr, gen, r);
+    C.nupow(Ql, Q, l); // Base Q has no precomputed tables
+    nupow_fast(C, gr, gen, r, max_bitlen, BICYCL::TABLE_W, tab1, tab2, true);
     C.nucomp(rhs, Ql, gr);
 
     return lhs == rhs;
@@ -291,7 +295,7 @@ inline void ZKQuadProof::prove(RandGen &randgen, const std::vector<Mpz> &x, cons
     {
         k[i] = randgen.random_mpz(bound);
         QFI tmp;
-        BICYCL::nupow_omp_2t(C, tmp, gen[i], k[i], max_bitlen[i], BICYCL::TABLE_W, tab1[i], tab2[i]);
+        BICYCL::nupow_fast(C, tmp, gen[i], k[i], max_bitlen[i], BICYCL::TABLE_W, tab1[i], tab2[i]);
         C.nucomp(A, A, tmp);
     }
 
@@ -318,8 +322,8 @@ inline void ZKQuadProof::prove(RandGen &randgen, const std::vector<Mpz> &x, cons
     }
 
     // Compute Y, B
-    BICYCL::nupow_omp_2t(C, Y, gen[n], x_n, max_bitlen[n], BICYCL::TABLE_W, tab1[n], tab2[n]);
-    BICYCL::nupow_omp_2t(C, B, gen[n], k_n, max_bitlen[n], BICYCL::TABLE_W, tab1[n], tab2[n]);
+    BICYCL::nupow_fast(C, Y, gen[n], x_n, max_bitlen[n], BICYCL::TABLE_W, tab1[n], tab2[n]);
+    BICYCL::nupow_fast(C, B, gen[n], k_n, max_bitlen[n], BICYCL::TABLE_W, tab1[n], tab2[n]);
 
     // Compute l, c
     Mpz l = hash_to_prime(A, w, Y, B);
@@ -335,7 +339,7 @@ inline void ZKQuadProof::prove(RandGen &randgen, const std::vector<Mpz> &x, cons
 
         Mpz::fdiv_qr(q_i, r_i, s, l);
         QFI Qi;
-        BICYCL::nupow_omp_2t(C, Qi, gen[i], q_i, max_bitlen[i], BICYCL::TABLE_W, tab1[i], tab2[i]);
+        BICYCL::nupow_fast(C, Qi, gen[i], q_i, max_bitlen[i], BICYCL::TABLE_W, tab1[i], tab2[i]);
         C.nucomp(Q, Q, Qi);
         r[i] = r_i;
     }
@@ -345,7 +349,7 @@ inline void ZKQuadProof::prove(RandGen &randgen, const std::vector<Mpz> &x, cons
     Mpz s_n = k_n;
     Mpz::addmul(s_n, x_n, c);
     Mpz::fdiv_qr(q_n, r_n, s_n, l);
-    BICYCL::nupow_omp_2t(C, Qy, gen[n], q_n, max_bitlen[n], BICYCL::TABLE_W, tab1[n], tab2[n]);
+    BICYCL::nupow_fast(C, Qy, gen[n], q_n, max_bitlen[n], BICYCL::TABLE_W, tab1[n], tab2[n]);
     r[n] = r_n;
 }
 
@@ -362,24 +366,24 @@ inline bool ZKQuadProof::verify()
     C.nucomp(lhs, lhs, A);
 
     QFI Ql, gr;
-    C.nupow(Ql, Q, l);
+    C.nupow(Ql, Q, l); // Base Q has no precomputed tables
     rhs = Ql;
     for (size_t i = 0; i < n; ++i)
     {
         QFI gri;
-        C.nupow(gri, gen[i], r[i]);
+        nupow_fast(C, gri, gen[i], r[i], max_bitlen[i], BICYCL::TABLE_W, tab1[i], tab2[i], true);
         C.nucomp(rhs, rhs, gri);
     }
     bool first_check = (lhs == rhs);
 
     // Check BY^c == Qy^l * gen_n^{r_n}
     QFI lhs2, rhs2;
-    C.nupow(lhs2, Y, c);
+    C.nupow(lhs2, Y, c); // Base Y has no precomputed tables
     C.nucomp(lhs2, lhs2, B);
 
     QFI Qyl, grn;
-    C.nupow(Qyl, Qy, l);
-    C.nupow(grn, gen[n], r[n]);
+    C.nupow(Qyl, Qy, l); // Base Qy has no precomputed tables
+    nupow_fast(C, grn, gen[n], r[n], max_bitlen[n], BICYCL::TABLE_W, tab1[n], tab2[n], true);
     C.nucomp(rhs2, Qyl, grn);
     bool second_check = (lhs2 == rhs2);
 
@@ -497,17 +501,17 @@ inline void ZKQuad2Proof::prove(RandGen &randgen, const std::vector<std::vector<
         {
             size_t t = std::get<0>(flat_idx[i]);
             size_t j = std::get<1>(flat_idx[i]);
-            BICYCL::nupow_omp_2t(C, A_tmps[i], gen[j], k[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j]);
+            BICYCL::nupow_fast(C, A_tmps[i], gen[j], k[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j]);
         }
 
 #pragma omp single nowait
         {
-            BICYCL::nupow_omp_2t(C, Y, gen[N], x_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
+            BICYCL::nupow_fast(C, Y, gen[N], x_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
         }
 
 #pragma omp single
         {
-            BICYCL::nupow_omp_2t(C, Bcomm, gen[N], k_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
+            BICYCL::nupow_fast(C, Bcomm, gen[N], k_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
         }
     }
 
@@ -553,12 +557,12 @@ inline void ZKQuad2Proof::prove(RandGen &randgen, const std::vector<std::vector<
         {
             size_t t = std::get<0>(flat_idx[i]);
             size_t j = std::get<1>(flat_idx[i]);
-            BICYCL::nupow_omp_2t(C, Q_tmps[i], gen[j], qs[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j]);
+            BICYCL::nupow_fast(C, Q_tmps[i], gen[j], qs[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j]);
         }
 
 #pragma omp single
         {
-            BICYCL::nupow_omp_2t(C, Qy, gen[N], q_last_val, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
+            BICYCL::nupow_fast(C, Qy, gen[N], q_last_val, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
         }
     }
 
@@ -598,31 +602,31 @@ inline bool ZKQuad2Proof::verify()
 #pragma omp for nowait
         for (size_t t = 0; t < m; ++t)
         {
-            C.nupow(lhs_t[t], Xcomm[t], c);
+            C.nupow(lhs_t[t], Xcomm[t], c); // Xcomm has no precomputed tables
         }
 #pragma omp for nowait
         for (size_t t = 0; t < m; ++t)
         {
-            C.nupow(rhs_t[t], Qcomm[t], l);
+            C.nupow(rhs_t[t], Qcomm[t], l); // Qcomm has no precomputed tables
         }
 #pragma omp for nowait
         for (size_t i = 0; i < flat_idx.size(); ++i)
         {
             size_t t = std::get<0>(flat_idx[i]);
             size_t j = std::get<1>(flat_idx[i]);
-            C.nupow(grj_tmps[i], gen[j], r[t][j]);
+            nupow_fast(C, grj_tmps[i], gen[j], r[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j], true);
         }
 #pragma omp single nowait
         {
-            C.nupow(lhs2, Y, c);
+            C.nupow(lhs2, Y, c); // Y has no precomputed tables
         }
 #pragma omp single nowait
         {
-            C.nupow(Qyl, Qy, l);
+            C.nupow(Qyl, Qy, l); // Qy has no precomputed tables
         }
 #pragma omp single
         {
-            C.nupow(grn, gen[N], r_last);
+            nupow_fast(C, grn, gen[N], r_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N], true);
         }
     }
 
@@ -711,7 +715,7 @@ inline void PoLinkProof::prove(RandGen &randgen, const Mpz &x, const QFI &wc, co
     this->wec = wec;
 
     this->k = randgen.random_mpz(zk_bound(C));
-    BICYCL::nupow_omp_2t(C, Ac, gc, k, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
+    BICYCL::nupow_fast(C, Ac, gc, k, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
     EC.scal_mul_gen(Aec, BN(k));
 
     ECPointGroupCRefPair wec_for_hash(wec, EC);
@@ -725,7 +729,7 @@ inline void PoLinkProof::prove(RandGen &randgen, const Mpz &x, const QFI &wc, co
     Mpz::addmul(s, x, c);
 
     Mpz::fdiv_qr(q, r_val, s, l);
-    BICYCL::nupow_omp_2t(C, Qc, gc, q, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
+    BICYCL::nupow_fast(C, Qc, gc, q, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
     this->r = r_val;
 }
 
@@ -743,8 +747,8 @@ inline bool PoLinkProof::verify(const ECGroup &EC)
     C.nucomp(lhs, lhs, Ac);
 
     QFI Qql, gr;
-    C.nupow(Qql, Qc, l);
-    C.nupow(gr, gc, r);
+    C.nupow(Qql, Qc, l); // Base Qc has no precomputed tables
+    nupow_fast(C, gr, gc, r, max_bitlen, BICYCL::TABLE_W, tab1, tab2, true);
     C.nucomp(rhs, Qql, gr);
 
     // EC check

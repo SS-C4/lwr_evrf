@@ -33,8 +33,8 @@ inline void nupow_precomp(const ClassGroup &C, QFI *tab1, QFI *tab2, const QFI &
     }
 }
 
-inline void nupow_omp_2t(const ClassGroup &C, QFI &r, const QFI &f, const Mpz &n, size_t t, uint8_t w, const QFI *tab1,
-                         const QFI *tab2)
+inline void nupow_fast(const ClassGroup &C, QFI &r, const QFI &f, const Mpz &n, size_t t, uint8_t w, const QFI *tab1,
+                       const QFI *tab2, bool is_verifier)
 {
     if (n.is_zero())
     {
@@ -85,7 +85,7 @@ inline void nupow_omp_2t(const ClassGroup &C, QFI &r, const QFI &f, const Mpz &n
 
     std::vector<QFI> all_r_updates(e);
 
-#pragma omp parallel for if (!omp_in_parallel())
+#pragma omp parallel for if (!omp_in_parallel() && !is_verifier)
     for (int i = 0; i < e; i++)
     {
         C.nucomp(all_r_updates[i], tab1[first_exps[i]], tab2[second_exps[i]]);

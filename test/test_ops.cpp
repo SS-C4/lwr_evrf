@@ -17,7 +17,7 @@ TEST_F(ClassGroupFixture, NuPowPrecomp)
     {
         BICYCL::QFI r, r_check;
         BICYCL::Mpz exp = randgen.random_mpz_2exp(bitlen);
-        BICYCL::nupow_omp_2t(Cl, r, g, exp, bitlen, BICYCL::TABLE_W, tab1, tab2);
+        BICYCL::nupow_fast(Cl, r, g, exp, bitlen, BICYCL::TABLE_W, tab1, tab2);
         Cl.nupow(r_check, g, exp);
         EXPECT_EQ(r, r_check) << "nupow_precomp mismatch on test " << i;
     }
