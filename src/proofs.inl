@@ -597,38 +597,23 @@ inline bool ZKQuad2Proof::verify()
     std::vector<QFI> grj_tmps(flat_idx.size());
     QFI lhs2, Qyl, grn;
 
-#pragma omp parallel
+    for (size_t t = 0; t < m; ++t)
     {
-#pragma omp for nowait
-        for (size_t t = 0; t < m; ++t)
-        {
-            C.nupow(lhs_t[t], Xcomm[t], c); // Xcomm has no precomputed tables
-        }
-#pragma omp for nowait
-        for (size_t t = 0; t < m; ++t)
-        {
-            C.nupow(rhs_t[t], Qcomm[t], l); // Qcomm has no precomputed tables
-        }
-#pragma omp for nowait
-        for (size_t i = 0; i < flat_idx.size(); ++i)
-        {
-            size_t t = std::get<0>(flat_idx[i]);
-            size_t j = std::get<1>(flat_idx[i]);
-            nupow_fast(C, grj_tmps[i], gen[j], r[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j], true);
-        }
-#pragma omp single nowait
-        {
-            C.nupow(lhs2, Y, c); // Y has no precomputed tables
-        }
-#pragma omp single nowait
-        {
-            C.nupow(Qyl, Qy, l); // Qy has no precomputed tables
-        }
-#pragma omp single
-        {
-            nupow_fast(C, grn, gen[N], r_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N], true);
-        }
+        C.nupow(lhs_t[t], Xcomm[t], c); // Xcomm has no precomputed tables
     }
+    for (size_t t = 0; t < m; ++t)
+    {
+        C.nupow(rhs_t[t], Qcomm[t], l); // Qcomm has no precomputed tables
+    }
+    for (size_t i = 0; i < flat_idx.size(); ++i)
+    {
+        size_t t = std::get<0>(flat_idx[i]);
+        size_t j = std::get<1>(flat_idx[i]);
+        nupow_fast(C, grj_tmps[i], gen[j], r[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j], true);
+    }
+    C.nupow(lhs2, Y, c); // Y has no precomputed tables
+    C.nupow(Qyl, Qy, l); // Qy has no precomputed tables
+    nupow_fast(C, grn, gen[N], r_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N], true);
 
     // For each t: Q_t^l * prod_j g_j^{r_{t,j}} == A_t * X_t^c
     for (size_t t = 0; t < m; ++t)
