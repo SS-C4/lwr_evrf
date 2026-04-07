@@ -47,8 +47,16 @@ class PoEVecProof
   public:
     PoEVecProof(const ClassGroup &C, const QFI &gen, const std::vector<Mpz> &k, const size_t max_bitlen,
                 QFI *precomp_tab1 = nullptr, QFI *precomp_tab2 = nullptr);
+    // Constructor with pre-computed gen_list (avoids recomputing g^{k_i} for each i)
+    PoEVecProof(const ClassGroup &C, const QFI &gen, const std::vector<Mpz> &k,
+                const std::vector<QFI> &precomp_gen_list, const size_t max_bitlen,
+                QFI *precomp_tab1, QFI *precomp_tab2);
     void prove(const std::vector<Mpz> &x, const QFI &u, const QFI &w);
     bool verify();
+
+    // Batch verify: given multiple PoEVecProof instances with the same gen_list,
+    // reduce N MSMs to a single MSM via random linear combination.
+    static bool batch_verify(RandGen &randgen, std::vector<PoEVecProof *> &proofs);
 };
 
 // w = g^x and proof is ZK

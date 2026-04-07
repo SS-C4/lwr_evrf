@@ -3,11 +3,11 @@
 
 namespace BICYCL
 {
-// Constructor
+// Constructor (owns tables)
 inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
                   const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen)
     : params(params), Cl(C), gc(gc), quad_gen(quad_gen), wec(EC), k(k),
-      gc_max_bitlen(max_bitlen.empty() ? 0 : max_bitlen[0])
+      gc_max_bitlen(max_bitlen.empty() ? 0 : max_bitlen[0]), owns_tables_(true)
 {
     size_t tab_size = 1ULL << BICYCL::TABLE_W;
     quad_tab1.resize(quad_gen.size());
@@ -21,8 +21,25 @@ inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup 
         BICYCL::nupow_precomp(C, quad_tab1[i], quad_tab2[i], quad_gen[i], mbl);
     }
 
-    // Step 1: PoHP — PoEVec with base=g_1, multipliers=k
-    pohp_proof.emplace(C, gc, k, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
+    // Step 1: PoEVec with base=g_1, multipliers=k
+    poevec_proof.emplace(C, gc, k, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
+    // Step 3: ZKQuad2 — m=4 commitments, nt={1, 4, 1, 1}
+    quad2_proof.emplace(C, quad_gen, max_bitlen, std::vector<size_t>{1, 4, 1, 1}, quad_tab1, quad_tab2);
+    // Step 4: PoLink — CL generator=g_1, EC generator
+    link_proof.emplace(C, gc, EC, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
+}
+
+// Constructor (borrows shared tables and gen_list, does not own them)
+inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
+                  const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen,
+                  std::vector<QFI *> &shared_tab1, std::vector<QFI *> &shared_tab2,
+                  const std::vector<QFI> &shared_gen_list)
+    : params(params), Cl(C), gc(gc), quad_gen(quad_gen), wec(EC), k(k),
+      gc_max_bitlen(max_bitlen.empty() ? 0 : max_bitlen[0]), quad_tab1(shared_tab1), quad_tab2(shared_tab2),
+      owns_tables_(false)
+{
+    // Step 1: PoEVec with base=g_1, multipliers=k (use pre-computed gen_list)
+    poevec_proof.emplace(C, gc, k, shared_gen_list, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
     // Step 3: ZKQuad2 — m=4 commitments, nt={1, 4, 1, 1}
     quad2_proof.emplace(C, quad_gen, max_bitlen, std::vector<size_t>{1, 4, 1, 1}, quad_tab1, quad_tab2);
     // Step 4: PoLink — CL generator=g_1, EC generator
@@ -31,10 +48,13 @@ inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup 
 
 inline eVRF::~eVRF()
 {
-    for (size_t i = 0; i < quad_tab1.size(); ++i)
+    if (owns_tables_)
     {
-        delete[] quad_tab1[i];
-        delete[] quad_tab2[i];
+        for (size_t i = 0; i < quad_tab1.size(); ++i)
+        {
+            delete[] quad_tab1[i];
+            delete[] quad_tab2[i];
+        }
     }
 }
 
@@ -64,7 +84,7 @@ inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGr
         Mpz::mul(pohp_x[i], ord, hx[i]);
 
     QFI u; // identity (unused base)
-    pohp_proof->prove(pohp_x, u, Ccomm);
+    poevec_proof->prove(pohp_x, u, Ccomm);
 
     // ---- Step 2: Compute d, r, and four-square decomposition ----
     // d = floor(ip_scaled / q), r = ip_scaled mod q
@@ -174,9 +194,9 @@ inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGr
 
 inline bool eVRF::verify(const ECGroup &EC)
 {
-    bool ok_pohp = pohp_proof->verify();
-    if (!ok_pohp)
-        std::cout << "PoHP verify failed!" << std::endl;
+    bool ok_povec = poevec_proof->verify();
+    if (!ok_povec)
+        std::cout << "PoEVec verify failed!" << std::endl;
 
     bool ok_quad2 = quad2_proof->verify();
     if (!ok_quad2)
@@ -186,6 +206,120 @@ inline bool eVRF::verify(const ECGroup &EC)
     if (!ok_link)
         std::cout << "PoLink verify failed!" << std::endl;
 
-    return ok_pohp && ok_quad2 && ok_link;
+    return ok_povec && ok_quad2 && ok_link;
 }
+
+// ---- BatchEVRF ----
+
+inline BatchEVRF::BatchEVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
+                            const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k,
+                            const std::vector<size_t> &max_bitlen, size_t batch_size)
+    : num_generators(quad_gen.size()), params(params), Cl(C), gc(gc), quad_gen(quad_gen), k(k), max_bitlen(max_bitlen)
+{
+    // Allocate and precompute tables once
+    size_t tab_size = 1ULL << BICYCL::TABLE_W;
+    size_t gc_max_bitlen = max_bitlen.empty() ? 0 : max_bitlen[0];
+    shared_tab1.resize(num_generators);
+    shared_tab2.resize(num_generators);
+
+    for (size_t i = 0; i < num_generators; ++i)
+    {
+        shared_tab1[i] = new BICYCL::QFI[tab_size];
+        shared_tab2[i] = new BICYCL::QFI[tab_size];
+        size_t mbl = (i < max_bitlen.size()) ? max_bitlen[i] : gc_max_bitlen;
+        BICYCL::nupow_precomp(C, shared_tab1[i], shared_tab2[i], quad_gen[i], mbl);
+    }
+
+    // Compute gen_list once: g^{k_i} for each key element
+    shared_gen_list.resize(k.size());
+    for (size_t i = 0; i < k.size(); ++i)
+    {
+        BICYCL::nupow_fast(C, shared_gen_list[i], gc, k[i], gc_max_bitlen, BICYCL::TABLE_W,
+                           shared_tab1[0], shared_tab2[0]);
+    }
+
+    // Create batch_size eVRF instances, all sharing the same tables and gen_list
+    instances.reserve(batch_size);
+    for (size_t i = 0; i < batch_size; ++i)
+    {
+        instances.push_back(std::unique_ptr<eVRF>(
+            new eVRF(params, EC, C, gc, quad_gen, k, max_bitlen, shared_tab1, shared_tab2, shared_gen_list)));
+    }
+}
+
+inline BatchEVRF::~BatchEVRF()
+{
+    // Destroy instances first (they reference shared tables)
+    instances.clear();
+
+    // Free shared tables
+    for (size_t i = 0; i < num_generators; ++i)
+    {
+        delete[] shared_tab1[i];
+        delete[] shared_tab2[i];
+    }
+}
+
+inline void BatchEVRF::prove(RandGen &randgen, const std::vector<std::vector<Mpz>> &hx_vec, const ECGroup &EC,
+                             const std::vector<ECPoint> &wec_vec)
+{
+    if (hx_vec.size() != wec_vec.size())
+        throw std::runtime_error("BatchEVRF::prove: hx_vec and wec_vec must have the same size");
+    if (hx_vec.size() != instances.size())
+        throw std::runtime_error("BatchEVRF::prove: input size must match batch_size");
+
+    for (size_t i = 0; i < instances.size(); ++i)
+    {
+        instances[i]->prove(randgen, hx_vec[i], EC, wec_vec[i]);
+    }
+}
+
+inline std::vector<bool> BatchEVRF::verify(RandGen &randgen, const ECGroup &EC)
+{
+    size_t N = instances.size();
+    std::vector<bool> results(N, true);
+
+    // ---- Batch PoEVec verification ----
+    // Collect poevec_proof pointers from all instances (same gen_list/keys)
+    std::vector<PoEVecProof *> poevec_proofs;
+    poevec_proofs.reserve(N);
+    for (size_t i = 0; i < N; ++i)
+        poevec_proofs.push_back(&(*instances[i]->poevec_proof));
+
+    bool ok_povec = PoEVecProof::batch_verify(randgen, poevec_proofs);
+    if (!ok_povec)
+    {
+        std::cout << "Batch PoEVec verify failed!" << std::endl;
+        // Fall back to individual verification to identify which failed
+        for (size_t i = 0; i < N; ++i)
+        {
+            if (!instances[i]->poevec_proof->verify())
+            {
+                std::cout << "  PoEVec verify failed for instance " << i << std::endl;
+                results[i] = false;
+            }
+        }
+    }
+
+    // ---- Individual ZKQuad2 and PoLink verification ----
+    for (size_t i = 0; i < N; ++i)
+    {
+        bool ok_quad2 = instances[i]->quad2_proof->verify();
+        if (!ok_quad2)
+        {
+            std::cout << "ZKQuad2 verify failed for instance " << i << std::endl;
+            results[i] = false;
+        }
+
+        bool ok_link = instances[i]->link_proof->verify(EC);
+        if (!ok_link)
+        {
+            std::cout << "PoLink verify failed for instance " << i << std::endl;
+            results[i] = false;
+        }
+    }
+
+    return results;
+}
+
 } // namespace BICYCL

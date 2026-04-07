@@ -6,6 +6,7 @@
 #include "bicycl.hpp"
 #include "external/go-lfs/lfs_wrapper.h"
 #include "proofs.hpp"
+#include <memory>
 #include <sstream>
 #include <string>
 
@@ -50,6 +51,7 @@ class eVRF
     size_t gc_max_bitlen;
     std::vector<QFI *> quad_tab1;
     std::vector<QFI *> quad_tab2;
+    bool owns_tables_; // whether this instance owns (and should free) the tables
 
     // Intermediate values
     Mpz ip_scaled;            // ord * <H(x), k>
@@ -61,9 +63,14 @@ class eVRF
     QFI Ccomm; // C = g_1^{ip_scaled}
 
     // Sub-proofs
-    std::optional<PoEVecProof> pohp_proof;   // Step 1
+    std::optional<PoEVecProof> poevec_proof; // Step 1
     std::optional<ZKQuad2Proof> quad2_proof; // Step 3
     std::optional<PoLinkProof> link_proof;   // Step 4
+
+    // Protected constructor: borrows pre-existing tables and gen_list (does not own them)
+    eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
+         const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen,
+         std::vector<QFI *> &shared_tab1, std::vector<QFI *> &shared_tab2, const std::vector<QFI> &shared_gen_list);
 
   public:
     // quad_gen: [g_1, g_2, g_3, g_4, g_constraint] (5 generators for ZKQuad2)
@@ -75,6 +82,43 @@ class eVRF
     // hx: H(x) hash values, wec: Y_ec = g_ec^{F_k(x)}
     void prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGroup &EC, const ECPoint &wec);
     bool verify(const ECGroup &EC);
+
+    friend class BatchEVRF;
+};
+
+// BatchEVRF: batch prove/verify with shared key setup
+// Allocates tables once, creates N eVRF instances that share them.
+class BatchEVRF
+{
+  protected:
+    // Shared precomputed tables (owned by this struct)
+    std::vector<QFI *> shared_tab1;
+    std::vector<QFI *> shared_tab2;
+    size_t num_generators; // number of generators (for cleanup)
+
+    // Shared gen_list (g^{k_i} for each key element, computed once)
+    std::vector<QFI> shared_gen_list;
+
+    // Per-instance eVRF objects
+    std::vector<std::unique_ptr<eVRF>> instances;
+
+    // Cached setup parameters for creating instances
+    eVRFParams params;
+    ClassGroup Cl;
+    QFI gc;
+    std::vector<QFI> quad_gen;
+    std::vector<Mpz> k;
+    std::vector<size_t> max_bitlen;
+
+  public:
+    BatchEVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
+              const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen,
+              size_t batch_size);
+    ~BatchEVRF();
+
+    void prove(RandGen &randgen, const std::vector<std::vector<Mpz>> &hx_vec, const ECGroup &EC,
+               const std::vector<ECPoint> &wec_vec);
+    std::vector<bool> verify(RandGen &randgen, const ECGroup &EC);
 };
 
 // Utility: decompose m into four squares m = a1^2 + a2^2 + a3^2 + a4^2

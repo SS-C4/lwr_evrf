@@ -146,6 +146,15 @@ inline PoEVecProof::PoEVecProof(const ClassGroup &C, const QFI &gen, const std::
     }
 }
 
+// PoEVec constructor with pre-computed gen_list
+inline PoEVecProof::PoEVecProof(const ClassGroup &C, const QFI &gen, const std::vector<Mpz> &k,
+                                const std::vector<QFI> &precomp_gen_list, const size_t max_bitlen,
+                                QFI *precomp_tab1, QFI *precomp_tab2)
+    : C(C), gen(gen), k(k), gen_list(precomp_gen_list), max_bitlen(max_bitlen),
+      tab1(precomp_tab1), tab2(precomp_tab2)
+{
+}
+
 inline void PoEVecProof::prove(const std::vector<Mpz> &x, const QFI &u, const QFI &w)
 {
     this->x = x;
@@ -171,16 +180,17 @@ inline bool PoEVecProof::verify()
 {
     Mpz l = hash_to_prime(x, u, w);
 
-    // Collect all bases and exponents for a single MSM (Multi-Scalar Multiplication)
-    // rhs = Q^l * prod_i gen_list[i]^{r_i}
+    // Compute Q^l separately
+    QFI Ql;
+    C.nupow(Ql, Q, l);
+
+    // MSM: prod_i gen_list[i]^{r_i}  (same bases for all instances with same key)
     std::vector<QFI> bases;
-    bases.reserve(x.size() + 1);
-    bases.push_back(Q);
+    bases.reserve(x.size());
     bases.insert(bases.end(), gen_list.begin(), gen_list.end());
 
     std::vector<Mpz> exponents;
-    exponents.reserve(x.size() + 1);
-    exponents.push_back(l);
+    exponents.reserve(x.size());
     for (size_t i = 0; i < x.size(); ++i)
     {
         Mpz r_i;
@@ -188,10 +198,83 @@ inline bool PoEVecProof::verify()
         exponents.push_back(r_i);
     }
 
+    QFI msm_result;
+    C.nupow(msm_result, bases, exponents, 7);
+
+    // rhs = Q^l * MSM
     QFI rhs;
-    C.nupow(rhs, bases, exponents, 7); // BICYCL Pippenger/MSM implementation
+    C.nucomp(rhs, Ql, msm_result);
 
     return w == rhs;
+}
+
+// Batch verify: reduce N independent PoEVecProof MSMs into a single MSM.
+// All proofs must share the same gen_list (same keys).
+// Security: 128-bit random challenges ensure soundness of the batch check.
+//
+// Single verify checks: w_i == Q_i^{l_i} * prod_j gen_list[j]^{r_{i,j}}
+//
+// Batch check: sample α_i, verify:
+//   prod_i (w_i * (Q_i^{l_i})^{-1})^{α_i} == prod_j gen_list[j]^{sum_i α_i * r_{i,j}}
+//
+// LHS: N exponentiations (cheap, single-base)
+// RHS: 1 MSM over gen_list with combined exponents
+inline bool PoEVecProof::batch_verify(RandGen &randgen, std::vector<PoEVecProof *> &proofs)
+{
+    if (proofs.empty())
+        return true;
+
+    size_t N = proofs.size();
+    size_t n = proofs[0]->gen_list.size(); // dimension (same for all)
+    const ClassGroup &C = proofs[0]->C;
+
+    // Sample 128-bit random challenges
+    Mpz bound(1ul);
+    Mpz::mulby2k(bound, bound, 128);
+    std::vector<Mpz> alpha(N);
+    for (size_t i = 0; i < N; ++i)
+        alpha[i] = randgen.random_mpz(bound);
+
+    // For each instance: compute l_i, r_{i,j}, Q_i^{l_i}
+    // LHS: prod_i (w_i * (Q_i^{l_i})^{-1})^{alpha_i}
+    QFI lhs = C.one();
+    // RHS exponents: sum_i alpha_i * r_{i,j} for each j
+    std::vector<Mpz> combined_exp(n, Mpz(0ul));
+
+    for (size_t i = 0; i < N; ++i)
+    {
+        PoEVecProof &pf = *proofs[i];
+        Mpz l = hash_to_prime(pf.x, pf.u, pf.w);
+
+        // Compute Q_i^{l_i}
+        QFI Ql;
+        C.nupow(Ql, pf.Q, l);
+
+        // w_i * (Q_i^{l_i})^{-1}
+        QFI Ql_neg(Ql);
+        Ql_neg.neg();
+        QFI w_over_Ql;
+        C.nucomp(w_over_Ql, pf.w, Ql_neg);
+
+        // (w_i / Q_i^{l_i})^{alpha_i}
+        QFI term;
+        C.nupow(term, w_over_Ql, alpha[i]);
+        C.nucomp(lhs, lhs, term);
+
+        // Accumulate combined exponents: combined_exp[j] += alpha_i * r_{i,j}
+        for (size_t j = 0; j < n; ++j)
+        {
+            Mpz r_j;
+            Mpz::mod(r_j, pf.x[j], l);
+            Mpz::addmul(combined_exp[j], alpha[i], r_j);
+        }
+    }
+
+    // RHS: single MSM over gen_list with combined exponents
+    QFI rhs;
+    C.nupow(rhs, proofs[0]->gen_list, combined_exp, 7);
+
+    return lhs == rhs;
 }
 
 // ZkPoKRep
