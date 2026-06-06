@@ -29,17 +29,17 @@ inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup 
     link_proof.emplace(C, gc, EC, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
 }
 
-// Constructor (borrows shared tables and gen_list, does not own them)
+// Constructor (borrows shared tables and setup, does not own them)
 inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
                   const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen,
                   std::vector<QFI *> &shared_tab1, std::vector<QFI *> &shared_tab2,
-                  const std::vector<QFI> &shared_gen_list)
+                  std::shared_ptr<PoEVecSetup> shared_setup_ptr)
     : params(params), Cl(C), gc(gc), quad_gen(quad_gen), wec(EC), k(k),
       gc_max_bitlen(max_bitlen.empty() ? 0 : max_bitlen[0]), quad_tab1(shared_tab1), quad_tab2(shared_tab2),
       owns_tables_(false)
 {
-    // Step 1: PoEVec with base=g_1, multipliers=k (use pre-computed gen_list)
-    poevec_proof.emplace(C, gc, k, shared_gen_list, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
+    // Step 1: PoEVec with base=g_1, multipliers=k (use pre-computed setup)
+    poevec_proof.emplace(C, gc, k, shared_setup_ptr, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
     // Step 3: ZKQuad2 — m=4 commitments, nt={1, 4, 1, 1}
     quad2_proof.emplace(C, quad_gen, max_bitlen, std::vector<size_t>{1, 4, 1, 1}, quad_tab1, quad_tab2);
     // Step 4: PoLink — CL generator=g_1, EC generator
@@ -230,20 +230,27 @@ inline BatchEVRF::BatchEVRF(const eVRFParams &params, const ECGroup &EC, const C
         BICYCL::nupow_precomp(C, shared_tab1[i], shared_tab2[i], quad_gen[i], mbl);
     }
 
-    // Compute gen_list once: g^{k_i} for each key element
-    shared_gen_list.resize(k.size());
+    // Compute shared setup for PoEVec (gen_list, G_hat, r_delegation)
+    shared_setup = std::make_shared<PoEVecSetup>();
+    shared_setup->gen_list.resize(k.size());
     for (size_t i = 0; i < k.size(); ++i)
     {
-        BICYCL::nupow_fast(C, shared_gen_list[i], gc, k[i], gc_max_bitlen, BICYCL::TABLE_W,
-                           shared_tab1[0], shared_tab2[0]);
+        BICYCL::nupow_fast(C, shared_setup->gen_list[i], gc, k[i], gc_max_bitlen, BICYCL::TABLE_W, shared_tab1[0],
+                           shared_tab2[0]);
     }
 
-    // Create batch_size eVRF instances, all sharing the same tables and gen_list
+    size_t padded_size = (k.size() + BICYCL::MSM_C - 1) / BICYCL::MSM_C * BICYCL::MSM_C;
+    shared_setup->gen_list.resize(padded_size, C.one());
+
+    RandGen randgen;
+    msm_delegation_precomp(C, randgen, shared_setup->gen_list, shared_setup->G_hat, shared_setup->r_delegation);
+
+    // Create batch_size eVRF instances, all sharing the same tables and setup
     instances.reserve(batch_size);
     for (size_t i = 0; i < batch_size; ++i)
     {
         instances.push_back(std::unique_ptr<eVRF>(
-            new eVRF(params, EC, C, gc, quad_gen, k, max_bitlen, shared_tab1, shared_tab2, shared_gen_list)));
+            new eVRF(params, EC, C, gc, quad_gen, k, max_bitlen, shared_tab1, shared_tab2, shared_setup)));
     }
 }
 

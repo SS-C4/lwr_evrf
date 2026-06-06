@@ -3,8 +3,8 @@
 
 #include "bicycl.hpp"
 #include "ops.hpp"
-#include <vector>
 #include <tuple>
+#include <vector>
 
 namespace BICYCL
 {
@@ -30,12 +30,18 @@ class PoEProof
     bool verify();
 };
 
+struct PoEVecSetup {
+    std::vector<QFI> gen_list;
+    Mpz r_delegation;
+    std::vector<QFI> G_hat;
+};
+
 class PoEVecProof
 {
   protected:
     ClassGroup C;
     QFI gen;
-    std::vector<QFI> gen_list; // g_i = g^{k_i}
+    std::shared_ptr<PoEVecSetup> setup; // g_i = g^{k_i}, r, G_hat
 
     std::vector<Mpz> k; // k_i
     std::vector<Mpz> x; // x_i
@@ -44,13 +50,16 @@ class PoEVecProof
     QFI *tab1, *tab2;  // for nupow with precomputation
     size_t max_bitlen; // for nupow with precomputation
 
+    // MSM Delegation state
+    MSMHint msm_hint;
+
   public:
     PoEVecProof(const ClassGroup &C, const QFI &gen, const std::vector<Mpz> &k, const size_t max_bitlen,
                 QFI *precomp_tab1 = nullptr, QFI *precomp_tab2 = nullptr);
-    // Constructor with pre-computed gen_list (avoids recomputing g^{k_i} for each i)
+    // Constructor with pre-computed setup
     PoEVecProof(const ClassGroup &C, const QFI &gen, const std::vector<Mpz> &k,
-                const std::vector<QFI> &precomp_gen_list, const size_t max_bitlen,
-                QFI *precomp_tab1, QFI *precomp_tab2);
+                std::shared_ptr<PoEVecSetup> precomp_setup, const size_t max_bitlen, QFI *precomp_tab1,
+                QFI *precomp_tab2);
     void prove(const std::vector<Mpz> &x, const QFI &u, const QFI &w);
     bool verify();
 

@@ -270,7 +270,7 @@ int main()
     for (const auto &config : experiments)
     {
         run_experiment(config, EC, Cl, g, quad_gen, randgen);
-        run_batch_experiment(config, EC, Cl, g, quad_gen, randgen, 1000);
+        // run_batch_experiment(config, EC, Cl, g, quad_gen, randgen, 1000);
     }
 
     std::cout << "\nAll experiments completed successfully.\n";

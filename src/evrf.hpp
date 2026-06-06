@@ -70,7 +70,7 @@ class eVRF
     // Protected constructor: borrows pre-existing tables and gen_list (does not own them)
     eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
          const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen,
-         std::vector<QFI *> &shared_tab1, std::vector<QFI *> &shared_tab2, const std::vector<QFI> &shared_gen_list);
+         std::vector<QFI *> &shared_tab1, std::vector<QFI *> &shared_tab2, std::shared_ptr<PoEVecSetup> shared_setup);
 
   public:
     // quad_gen: [g_1, g_2, g_3, g_4, g_constraint] (5 generators for ZKQuad2)
@@ -96,8 +96,8 @@ class BatchEVRF
     std::vector<QFI *> shared_tab2;
     size_t num_generators; // number of generators (for cleanup)
 
-    // Shared gen_list (g^{k_i} for each key element, computed once)
-    std::vector<QFI> shared_gen_list;
+    // Shared setup for PoEVec (gen_list, delegation, etc)
+    std::shared_ptr<PoEVecSetup> shared_setup;
 
     // Per-instance eVRF objects
     std::vector<std::unique_ptr<eVRF>> instances;

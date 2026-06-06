@@ -138,20 +138,28 @@ inline PoEVecProof::PoEVecProof(const ClassGroup &C, const QFI &gen, const std::
         BICYCL::nupow_precomp(this->C, this->tab1, this->tab2, gen, max_bitlen);
     }
 
+    setup = std::make_shared<PoEVecSetup>();
+
     // Precompute g_i = g^{k_i}
-    gen_list.resize(k.size());
+    setup->gen_list.resize(k.size());
     for (size_t i = 0; i < k.size(); ++i)
     {
-        BICYCL::nupow_fast(C, gen_list[i], gen, k[i], max_bitlen, BICYCL::TABLE_W, tab1, tab2);
+        BICYCL::nupow_fast(C, setup->gen_list[i], gen, k[i], max_bitlen, BICYCL::TABLE_W, tab1, tab2);
     }
+
+    size_t padded_size = (k.size() + BICYCL::MSM_C - 1) / BICYCL::MSM_C * BICYCL::MSM_C;
+    setup->gen_list.resize(padded_size, C.one());
+
+    // Precompute MSM delegation folded bases
+    RandGen randgen;
+    msm_delegation_precomp(C, randgen, setup->gen_list, setup->G_hat, setup->r_delegation);
 }
 
-// PoEVec constructor with pre-computed gen_list
+// PoEVec constructor with pre-computed setup
 inline PoEVecProof::PoEVecProof(const ClassGroup &C, const QFI &gen, const std::vector<Mpz> &k,
-                                const std::vector<QFI> &precomp_gen_list, const size_t max_bitlen,
-                                QFI *precomp_tab1, QFI *precomp_tab2)
-    : C(C), gen(gen), k(k), gen_list(precomp_gen_list), max_bitlen(max_bitlen),
-      tab1(precomp_tab1), tab2(precomp_tab2)
+                                std::shared_ptr<PoEVecSetup> precomp_setup, const size_t max_bitlen, QFI *precomp_tab1,
+                                QFI *precomp_tab2)
+    : C(C), gen(gen), setup(precomp_setup), k(k), max_bitlen(max_bitlen), tab1(precomp_tab1), tab2(precomp_tab2)
 {
 }
 
@@ -174,6 +182,26 @@ inline void PoEVecProof::prove(const std::vector<Mpz> &x, const QFI &u, const QF
 
     // Q = g^{sum_i k_i * q_i}
     BICYCL::nupow_fast(C, Q, gen, sum_kq, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
+
+    if (setup && setup->r_delegation != BICYCL::Mpz(0ul))
+    {
+        size_t padded_size = setup->gen_list.size();
+        std::vector<Mpz> exponents;
+        exponents.reserve(padded_size);
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            Mpz r_i;
+            Mpz::mod(r_i, x[i], l);
+            exponents.push_back(r_i);
+        }
+        exponents.resize(padded_size, BICYCL::Mpz(0ul));
+        
+        std::vector<Mpz> k_padded = k;
+        k_padded.resize(padded_size, BICYCL::Mpz(0ul));
+
+        size_t chunk_size = padded_size / BICYCL::MSM_C;
+        msm_delegation_prove(C, gen, exponents, k_padded, chunk_size, msm_hint, max_bitlen, tab1, tab2);
+    }
 }
 
 inline bool PoEVecProof::verify()
@@ -187,7 +215,7 @@ inline bool PoEVecProof::verify()
     // MSM: prod_i gen_list[i]^{r_i}  (same bases for all instances with same key)
     std::vector<QFI> bases;
     bases.reserve(x.size());
-    bases.insert(bases.end(), gen_list.begin(), gen_list.end());
+    bases.insert(bases.end(), setup->gen_list.begin(), setup->gen_list.end());
 
     std::vector<Mpz> exponents;
     exponents.reserve(x.size());
@@ -198,14 +226,40 @@ inline bool PoEVecProof::verify()
         exponents.push_back(r_i);
     }
 
-    QFI msm_result;
-    C.nupow(msm_result, bases, exponents, 7);
+    if (setup && setup->r_delegation != BICYCL::Mpz(0ul))
+    {
+        size_t padded_size = setup->gen_list.size();
+        exponents.resize(padded_size, BICYCL::Mpz(0ul));
 
-    // rhs = Q^l * MSM
-    QFI rhs;
-    C.nucomp(rhs, Ql, msm_result);
+        QFI msm_result_scaled;
+        msm_delegation_verify(C, setup->G_hat, exponents, setup->r_delegation, msm_hint, msm_result_scaled);
 
-    return w == rhs;
+        // Check w^{r^{c-1}} == (Q^l)^{r^{c-1}} * msm_result_scaled
+        Mpz r_power_c(1ul);
+        for (size_t j = 0; j < BICYCL::MSM_C - 1; ++j) {
+            Mpz::mul(r_power_c, r_power_c, setup->r_delegation);
+        }
+
+        QFI w_pow, Ql_pow;
+        C.nupow(w_pow, w, r_power_c);
+        C.nupow(Ql_pow, Ql, r_power_c);
+
+        QFI rhs;
+        C.nucomp(rhs, Ql_pow, msm_result_scaled);
+
+        return w_pow == rhs;
+    }
+    else
+    {
+        QFI msm_result;
+        C.nupow(msm_result, bases, exponents, 7);
+
+        // rhs = Q^l * MSM
+        QFI rhs;
+        C.nucomp(rhs, Ql, msm_result);
+
+        return w == rhs;
+    }
 }
 
 // Batch verify: reduce N independent PoEVecProof MSMs into a single MSM.
@@ -225,7 +279,9 @@ inline bool PoEVecProof::batch_verify(RandGen &randgen, std::vector<PoEVecProof 
         return true;
 
     size_t N = proofs.size();
-    size_t n = proofs[0]->gen_list.size(); // dimension (same for all)
+    if (!proofs[0]->setup)
+        return false;
+    size_t n = proofs[0]->setup->gen_list.size(); // dimension (same for all)
     const ClassGroup &C = proofs[0]->C;
 
     // Sample 128-bit random challenges
@@ -262,7 +318,7 @@ inline bool PoEVecProof::batch_verify(RandGen &randgen, std::vector<PoEVecProof 
         C.nucomp(lhs, lhs, term);
 
         // Accumulate combined exponents: combined_exp[j] += alpha_i * r_{i,j}
-        for (size_t j = 0; j < n; ++j)
+        for (size_t j = 0; j < pf.x.size(); ++j)
         {
             Mpz r_j;
             Mpz::mod(r_j, pf.x[j], l);
@@ -272,7 +328,7 @@ inline bool PoEVecProof::batch_verify(RandGen &randgen, std::vector<PoEVecProof 
 
     // RHS: single MSM over gen_list with combined exponents
     QFI rhs;
-    C.nupow(rhs, proofs[0]->gen_list, combined_exp, 7);
+    C.nupow(rhs, proofs[0]->setup->gen_list, combined_exp, 7);
 
     return lhs == rhs;
 }
