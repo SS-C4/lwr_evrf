@@ -326,11 +326,46 @@ inline bool PoEVecProof::batch_verify(RandGen &randgen, std::vector<PoEVecProof 
         }
     }
 
-    // RHS: single MSM over gen_list with combined exponents
-    QFI rhs;
-    C.nupow(rhs, proofs[0]->setup->gen_list, combined_exp, 7);
+    auto setup = proofs[0]->setup;
+    if (setup && setup->r_delegation != BICYCL::Mpz(0ul))
+    {
+        // Combine cross terms
+        MSMHint combined_hint;
+        size_t num_cross_terms = proofs[0]->msm_hint.cross_terms.size();
+        combined_hint.cross_terms.resize(num_cross_terms, C.one());
 
-    return lhs == rhs;
+        for (size_t i = 0; i < N; ++i)
+        {
+            for (size_t m = 0; m < num_cross_terms; ++m)
+            {
+                QFI term;
+                C.nupow(term, proofs[i]->msm_hint.cross_terms[m], alpha[i]);
+                C.nucomp(combined_hint.cross_terms[m], combined_hint.cross_terms[m], term);
+            }
+        }
+
+        QFI msm_result_scaled;
+        msm_delegation_verify(C, setup->G_hat, combined_exp, setup->r_delegation, combined_hint, msm_result_scaled);
+
+        // Check lhs^{r^{c-1}} == msm_result_scaled
+        Mpz r_power_c(1ul);
+        for (size_t j = 0; j < BICYCL::MSM_C - 1; ++j) {
+            Mpz::mul(r_power_c, r_power_c, setup->r_delegation);
+        }
+
+        QFI lhs_pow;
+        C.nupow(lhs_pow, lhs, r_power_c);
+
+        return lhs_pow == msm_result_scaled;
+    }
+    else
+    {
+        // RHS: single MSM over gen_list with combined exponents
+        QFI rhs;
+        C.nupow(rhs, proofs[0]->setup->gen_list, combined_exp, 7);
+
+        return lhs == rhs;
+    }
 }
 
 // ZkPoKRep
