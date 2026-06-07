@@ -140,6 +140,10 @@ class ZKQuad2Proof
     void prove(RandGen &randgen, const std::vector<std::vector<Mpz>> &x, const std::vector<QFI> &X,
                const std::vector<std::tuple<size_t, size_t, size_t, size_t, Mpz>> &a);
     bool verify();
+
+    // Batch verify: given multiple ZKQuad2Proof instances with the same generators,
+    // reduce N verifications to combined checks via 80-bit random linear combination.
+    static bool batch_verify(RandGen &randgen, std::vector<ZKQuad2Proof *> &proofs);
 };
 
 // wc = gc^x and wec = gec^(x mod ord) for CL and EC and proof is ZK
@@ -162,6 +166,11 @@ class PoLinkProof
                 QFI *precomp_tab1 = nullptr, QFI *precomp_tab2 = nullptr);
     void prove(RandGen &randgen, const Mpz &x, const QFI &wc, const ECGroup &EC, const ECPoint &wec);
     bool verify(const ECGroup &EC);
+
+    // Batch verify: given multiple PoLinkProof instances with the same CL generator,
+    // reduce N CL checks to one combined check via 80-bit random linear combination.
+    // EC checks remain per-instance (cheap).
+    static bool batch_verify(RandGen &randgen, std::vector<PoLinkProof *> &proofs, const ECGroup &EC);
 };
 
 // wec = gec^x for EC and proof is ZK

@@ -284,9 +284,9 @@ inline bool PoEVecProof::batch_verify(RandGen &randgen, std::vector<PoEVecProof 
     size_t n = proofs[0]->setup->gen_list.size(); // dimension (same for all)
     const ClassGroup &C = proofs[0]->C;
 
-    // Sample 128-bit random challenges
+    // Sample random challenges (statistical security)
     Mpz bound(1ul);
-    Mpz::mulby2k(bound, bound, 128);
+    Mpz::mulby2k(bound, bound, STAT_SEC_BITS);
     std::vector<Mpz> alpha(N);
     for (size_t i = 0; i < N; ++i)
         alpha[i] = randgen.random_mpz(bound);
@@ -845,6 +845,159 @@ inline bool ZKQuad2Proof::verify()
     return true;
 }
 
+// ZKQuad2 batch verify: reduce N independent verifications via 80-bit RLC.
+// All proofs must share the same generators, max_bitlen, and nt structure.
+//
+// Per-commitment check (for each t):
+//   ∏_i [A_{i,t} · X_{i,t}^{c_i} · (Q_{i,t}^{l_i})^{-1}]^{α_i} == ∏_j g_j^{∑_i α_i · r_{i,t,j}}
+//
+// Y/B check:
+//   ∏_i [B_i · Y_i^{c_i} · (Q_{Y,i}^{l_i})^{-1}]^{α_i} == g_{N+1}^{∑_i α_i · r_{i,N+1}}
+//
+// Modular checks: per-instance (no group ops).
+inline bool ZKQuad2Proof::batch_verify(RandGen &randgen, std::vector<ZKQuad2Proof *> &proofs)
+{
+    if (proofs.empty())
+        return true;
+
+    size_t N_proofs = proofs.size();
+    size_t N_gen = proofs[0]->gen.size() - 1;
+    size_t m_val = proofs[0]->m;
+    const auto &nt = proofs[0]->nt;
+    const ClassGroup &C = proofs[0]->C;
+    const auto &gen = proofs[0]->gen;
+    const auto &mbl = proofs[0]->max_bitlen;
+    const auto &t1 = proofs[0]->tab1;
+    const auto &t2 = proofs[0]->tab2;
+
+    // Sample random challenges (statistical security)
+    Mpz bound(1ul);
+    Mpz::mulby2k(bound, bound, STAT_SEC_BITS);
+    std::vector<Mpz> alpha(N_proofs);
+    for (size_t i = 0; i < N_proofs; ++i)
+        alpha[i] = randgen.random_mpz(bound);
+
+    // Per-instance: compute l_i, c_i
+    std::vector<Mpz> l_vec(N_proofs), c_vec(N_proofs);
+    for (size_t i = 0; i < N_proofs; ++i)
+    {
+        l_vec[i] = hash_to_prime(proofs[i]->Acomm, proofs[i]->Xcomm, proofs[i]->Y, proofs[i]->Bcomm);
+        c_vec[i] = hash(l_vec[i]);
+    }
+
+    // ---- Per-commitment checks ----
+    for (size_t t = 0; t < m_val; ++t)
+    {
+        QFI lhs_combined = C.one();
+        std::vector<Mpz> combined_exp(nt[t], Mpz(0ul));
+
+        for (size_t i = 0; i < N_proofs; ++i)
+        {
+            // X_{i,t}^{c_i}
+            QFI Xc;
+            C.nupow(Xc, proofs[i]->Xcomm[t], c_vec[i]);
+
+            // Q_{i,t}^{l_i}
+            QFI Ql;
+            C.nupow(Ql, proofs[i]->Qcomm[t], l_vec[i]);
+
+            // residual = A_{i,t} · X_{i,t}^{c_i} · (Q_{i,t}^{l_i})^{-1}
+            QFI residual;
+            C.nucomp(residual, proofs[i]->Acomm[t], Xc);
+            QFI Ql_neg(Ql);
+            Ql_neg.neg();
+            C.nucomp(residual, residual, Ql_neg);
+
+            // Raise to α_i (80-bit, cheap)
+            QFI term;
+            C.nupow(term, residual, alpha[i]);
+            C.nucomp(lhs_combined, lhs_combined, term);
+
+            // Accumulate combined exponents for generators
+            for (size_t j = 0; j < nt[t]; ++j)
+                Mpz::addmul(combined_exp[j], alpha[i], proofs[i]->r[t][j]);
+        }
+
+        // RHS: ∏_j g_j^{combined_exp_j}
+        QFI rhs_combined = C.one();
+        for (size_t j = 0; j < nt[t]; ++j)
+        {
+            QFI grj;
+            nupow_fast(C, grj, gen[j], combined_exp[j], mbl[j], TABLE_W, t1[j], t2[j], true);
+            C.nucomp(rhs_combined, rhs_combined, grj);
+        }
+
+        if (!(lhs_combined == rhs_combined))
+        {
+            std::cout << "ZKQuad2 batch verify failed at commitment t=" << t << std::endl;
+            return false;
+        }
+    }
+
+    // ---- Y/B check ----
+    QFI lhs_yb = C.one();
+    Mpz combined_r_last(0ul);
+
+    for (size_t i = 0; i < N_proofs; ++i)
+    {
+        QFI Yc;
+        C.nupow(Yc, proofs[i]->Y, c_vec[i]);
+
+        QFI Qyl;
+        C.nupow(Qyl, proofs[i]->Qy, l_vec[i]);
+
+        QFI residual;
+        C.nucomp(residual, proofs[i]->Bcomm, Yc);
+        QFI Qyl_neg(Qyl);
+        Qyl_neg.neg();
+        C.nucomp(residual, residual, Qyl_neg);
+
+        QFI term;
+        C.nupow(term, residual, alpha[i]);
+        C.nucomp(lhs_yb, lhs_yb, term);
+
+        Mpz::addmul(combined_r_last, alpha[i], proofs[i]->r_last);
+    }
+
+    QFI rhs_yb;
+    nupow_fast(C, rhs_yb, gen[N_gen], combined_r_last, mbl[N_gen], TABLE_W, t1[N_gen], t2[N_gen], true);
+
+    if (!(lhs_yb == rhs_yb))
+    {
+        std::cout << "ZKQuad2 batch verify failed at Y/B check" << std::endl;
+        return false;
+    }
+
+    // ---- Modular checks (per-instance, pure arithmetic — no group ops) ----
+    for (size_t i = 0; i < N_proofs; ++i)
+    {
+        Mpz quad_sum(0ul);
+        for (auto &tuple : proofs[i]->a)
+        {
+            size_t t = std::get<0>(tuple);
+            size_t tp = std::get<1>(tuple);
+            size_t j = std::get<2>(tuple);
+            size_t jp = std::get<3>(tuple);
+            Mpz a_val = std::get<4>(tuple);
+
+            Mpz term;
+            Mpz::mul(term, proofs[i]->r[t][j], proofs[i]->r[tp][jp]);
+            Mpz::mul(term, term, a_val);
+            Mpz::add(quad_sum, quad_sum, term);
+        }
+        Mpz quad_mod, r_last_mod;
+        Mpz::mod(quad_mod, quad_sum, l_vec[i]);
+        Mpz::mod(r_last_mod, proofs[i]->r_last, l_vec[i]);
+        if (!(quad_mod == r_last_mod))
+        {
+            std::cout << "ZKQuad2 batch verify failed at constraint modulo check for instance " << i << std::endl;
+            return false;
+        }
+    }
+
+    return true;
+}
+
 // PoLink
 inline PoLinkProof::PoLinkProof(const ClassGroup &C, const QFI &g, const ECGroup &EC, const size_t max_bitlen,
                                 QFI *precomp_tab1, QFI *precomp_tab2)
@@ -924,6 +1077,101 @@ inline bool PoLinkProof::verify(const ECGroup &EC)
         std::cout << "PoLink verify failed at CL check" << std::endl;
     if (!ec_ok)
         std::cout << "PoLink verify failed at EC check" << std::endl;
+
+    return cl_ok && ec_ok;
+}
+
+// PoLink batch verify: reduce N CL checks to one combined check via 80-bit RLC.
+// All proofs must share the same CL generator gc and precomputed tables.
+//
+// CL batch check:
+//   ∏_i [A_{c,i} · w_{c,i}^{c_i} · (Q_{c,i}^{l_i})^{-1}]^{α_i} == g_c^{∑_i α_i · r_i}
+//
+// EC checks: per-instance (cheap relative to CL).
+inline bool PoLinkProof::batch_verify(RandGen &randgen, std::vector<PoLinkProof *> &proofs, const ECGroup &EC)
+{
+    if (proofs.empty())
+        return true;
+
+    size_t N = proofs.size();
+    const ClassGroup &C = proofs[0]->C;
+    const QFI &gc = proofs[0]->gc;
+    size_t mbl = proofs[0]->max_bitlen;
+    QFI *t1 = proofs[0]->tab1;
+    QFI *t2 = proofs[0]->tab2;
+
+    // Sample random challenges (statistical security)
+    Mpz bound(1ul);
+    Mpz::mulby2k(bound, bound, STAT_SEC_BITS);
+    std::vector<Mpz> alpha(N);
+    for (size_t i = 0; i < N; ++i)
+        alpha[i] = randgen.random_mpz(bound);
+
+    // Per-instance: compute l_i, c_i
+    std::vector<Mpz> l_vec(N), c_vec(N);
+    for (size_t i = 0; i < N; ++i)
+    {
+        ECPointGroupCRefPair wec_for_hash(proofs[i]->wec, EC);
+        ECPointGroupCRefPair Aec_for_hash(proofs[i]->Aec, EC);
+        l_vec[i] = hash_to_prime(proofs[i]->Ac, Aec_for_hash, proofs[i]->wc, wec_for_hash);
+        Mpz::mul(l_vec[i], l_vec[i], EC.order());
+        c_vec[i] = hash(l_vec[i]);
+    }
+
+    // ---- CL batch check ----
+    QFI lhs_cl = C.one();
+    Mpz combined_r(0ul);
+
+    for (size_t i = 0; i < N; ++i)
+    {
+        // w_{c,i}^{c_i}
+        QFI wc_c;
+        C.nupow(wc_c, proofs[i]->wc, c_vec[i]);
+
+        // Q_{c,i}^{l_i}
+        QFI Ql;
+        C.nupow(Ql, proofs[i]->Qc, l_vec[i]);
+
+        // residual = A_{c,i} · w_{c,i}^{c_i} · (Q_{c,i}^{l_i})^{-1}
+        QFI residual;
+        C.nucomp(residual, proofs[i]->Ac, wc_c);
+        QFI Ql_neg(Ql);
+        Ql_neg.neg();
+        C.nucomp(residual, residual, Ql_neg);
+
+        // Raise to α_i (80-bit, cheap)
+        QFI term;
+        C.nupow(term, residual, alpha[i]);
+        C.nucomp(lhs_cl, lhs_cl, term);
+
+        // Accumulate combined exponent for g_c
+        Mpz::addmul(combined_r, alpha[i], proofs[i]->r);
+    }
+
+    QFI rhs_cl;
+    nupow_fast(C, rhs_cl, gc, combined_r, mbl, TABLE_W, t1, t2, true);
+
+    bool cl_ok = (lhs_cl == rhs_cl);
+    if (!cl_ok)
+        std::cout << "PoLink batch verify failed at CL check" << std::endl;
+
+    // ---- EC checks (per-instance, cheap) ----
+    bool ec_ok = true;
+    for (size_t i = 0; i < N; ++i)
+    {
+        ECPoint lhs_ec(EC), rhs_ec(EC);
+        Mpz rmodq = proofs[i]->r;
+        Mpz::mod(rmodq, proofs[i]->r, EC.order());
+        EC.scal_mul_gen(lhs_ec, BN(rmodq));
+        EC.scal_mul(rhs_ec, BN(c_vec[i]), proofs[i]->wec);
+        EC.ec_add(rhs_ec, rhs_ec, proofs[i]->Aec);
+
+        if (!EC.ec_point_eq(lhs_ec, rhs_ec))
+        {
+            std::cout << "PoLink batch verify failed at EC check for instance " << i << std::endl;
+            ec_ok = false;
+        }
+    }
 
     return cl_ok && ec_ok;
 }

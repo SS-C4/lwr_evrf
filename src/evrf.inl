@@ -308,21 +308,43 @@ inline std::vector<bool> BatchEVRF::verify(RandGen &randgen, const ECGroup &EC)
         }
     }
 
-    // ---- Individual ZKQuad2 and PoLink verification ----
+    // ---- Batch ZKQuad2 verification ----
+    std::vector<ZKQuad2Proof *> quad2_proofs;
+    quad2_proofs.reserve(N);
     for (size_t i = 0; i < N; ++i)
-    {
-        bool ok_quad2 = instances[i]->quad2_proof->verify();
-        if (!ok_quad2)
-        {
-            std::cout << "ZKQuad2 verify failed for instance " << i << std::endl;
-            results[i] = false;
-        }
+        quad2_proofs.push_back(&(*instances[i]->quad2_proof));
 
-        bool ok_link = instances[i]->link_proof->verify(EC);
-        if (!ok_link)
+    bool ok_quad2 = ZKQuad2Proof::batch_verify(randgen, quad2_proofs);
+    if (!ok_quad2)
+    {
+        std::cout << "Batch ZKQuad2 verify failed!" << std::endl;
+        for (size_t i = 0; i < N; ++i)
         {
-            std::cout << "PoLink verify failed for instance " << i << std::endl;
-            results[i] = false;
+            if (!instances[i]->quad2_proof->verify())
+            {
+                std::cout << "  ZKQuad2 verify failed for instance " << i << std::endl;
+                results[i] = false;
+            }
+        }
+    }
+
+    // ---- Batch PoLink verification ----
+    std::vector<PoLinkProof *> link_proofs;
+    link_proofs.reserve(N);
+    for (size_t i = 0; i < N; ++i)
+        link_proofs.push_back(&(*instances[i]->link_proof));
+
+    bool ok_link = PoLinkProof::batch_verify(randgen, link_proofs, EC);
+    if (!ok_link)
+    {
+        std::cout << "Batch PoLink verify failed!" << std::endl;
+        for (size_t i = 0; i < N; ++i)
+        {
+            if (!instances[i]->link_proof->verify(EC))
+            {
+                std::cout << "  PoLink verify failed for instance " << i << std::endl;
+                results[i] = false;
+            }
         }
     }
 

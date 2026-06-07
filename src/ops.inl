@@ -4,6 +4,7 @@
 namespace BICYCL
 {
 inline size_t TABLE_W = 10;
+inline size_t STAT_SEC_BITS = 80; // statistical security parameter for RLC checks
 
 // Two table precomputation for NUPOW
 // Algorithm 3.45 in Guide to Elliptic Curve Cryptography, Hankerson, Menezes, Vanstone
@@ -186,16 +187,17 @@ inline void msm_pipp(const ClassGroup &C, QFI &res, const size_t len, const QFI 
 
 } // namespace BICYCL
 
-namespace BICYCL {
+namespace BICYCL
+{
 
-inline size_t MSM_C = 2;
+inline size_t MSM_C = 1;
 
-inline void msm_delegation_precomp(const ClassGroup &C, RandGen &randgen, const std::vector<QFI>& G, 
-                                   std::vector<QFI>& G_hat, Mpz& r_delegation)
+inline void msm_delegation_precomp(const ClassGroup &C, RandGen &randgen, const std::vector<QFI> &G,
+                                   std::vector<QFI> &G_hat, Mpz &r_delegation)
 {
     // Generate an 80-bit statistical security parameter
     Mpz bound(1ul);
-    Mpz::mulby2k(bound, bound, 80);
+    Mpz::mulby2k(bound, bound, STAT_SEC_BITS);
     r_delegation = randgen.random_mpz(bound);
 
     size_t chunk_size = G.size() / MSM_C;
@@ -203,14 +205,17 @@ inline void msm_delegation_precomp(const ClassGroup &C, RandGen &randgen, const 
 
     std::vector<Mpz> r_powers(MSM_C);
     r_powers[0] = Mpz(1ul);
-    for (size_t j = 1; j < MSM_C; ++j) {
-        Mpz::mul(r_powers[j], r_powers[j-1], r_delegation);
+    for (size_t j = 1; j < MSM_C; ++j)
+    {
+        Mpz::mul(r_powers[j], r_powers[j - 1], r_delegation);
     }
 
 #pragma omp parallel for
-    for (size_t i = 0; i < chunk_size; ++i) {
+    for (size_t i = 0; i < chunk_size; ++i)
+    {
         QFI tmp = C.one();
-        for (size_t j = 0; j < MSM_C; ++j) {
+        for (size_t j = 0; j < MSM_C; ++j)
+        {
             QFI term;
             // No tables for G_hat precomputation, but it's done once offline
             C.nupow(term, G[j * chunk_size + i], r_powers[j]);
@@ -220,21 +225,25 @@ inline void msm_delegation_precomp(const ClassGroup &C, RandGen &randgen, const 
     }
 }
 
-inline void msm_delegation_prove(const ClassGroup &C, const QFI& gen, const std::vector<Mpz>& X, 
-                                 const std::vector<Mpz>& k_sec, size_t chunk_size, MSMHint& hint,
-                                 size_t max_bitlen, const QFI* tab1, const QFI* tab2)
+inline void msm_delegation_prove(const ClassGroup &C, const QFI &gen, const std::vector<Mpz> &X,
+                                 const std::vector<Mpz> &k_sec, size_t chunk_size, MSMHint &hint, size_t max_bitlen,
+                                 const QFI *tab1, const QFI *tab2)
 {
     hint.cross_terms.clear();
 
-    for (size_t j = 0; j < MSM_C; ++j) {
-        for (size_t k = 0; k < MSM_C; ++k) {
-            if (j == k) continue;
+    for (size_t j = 0; j < MSM_C; ++j)
+    {
+        for (size_t k = 0; k < MSM_C; ++k)
+        {
+            if (j == k)
+                continue;
 
             Mpz exp_sum(0ul);
-            for (size_t i = 0; i < chunk_size; ++i) {
+            for (size_t i = 0; i < chunk_size; ++i)
+            {
                 Mpz::addmul(exp_sum, k_sec[j * chunk_size + i], X[k * chunk_size + i]);
             }
-            
+
             QFI T_jk;
             nupow_fast(C, T_jk, gen, exp_sum, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
             hint.cross_terms.push_back(T_jk);
@@ -242,51 +251,58 @@ inline void msm_delegation_prove(const ClassGroup &C, const QFI& gen, const std:
     }
 }
 
-inline void msm_delegation_verify(const ClassGroup &C, const std::vector<QFI>& G_hat, const std::vector<Mpz>& X, 
-                                  const Mpz& r_delegation, const MSMHint& hint, QFI& M_scaled)
+inline void msm_delegation_verify(const ClassGroup &C, const std::vector<QFI> &G_hat, const std::vector<Mpz> &X,
+                                  const Mpz &r_delegation, const MSMHint &hint, QFI &M_scaled)
 {
     size_t chunk_size = G_hat.size();
-    
+
     // Compute X_hat = \sum_{k=0}^{c-1} r^{c - 1 - k} X_k
     std::vector<Mpz> X_hat(chunk_size, Mpz(0ul));
-    
+
     std::vector<Mpz> r_powers(MSM_C);
     r_powers[0] = Mpz(1ul);
-    for (size_t j = 1; j < MSM_C; ++j) {
-        Mpz::mul(r_powers[j], r_powers[j-1], r_delegation);
+    for (size_t j = 1; j < MSM_C; ++j)
+    {
+        Mpz::mul(r_powers[j], r_powers[j - 1], r_delegation);
     }
-    
-    for (size_t i = 0; i < chunk_size; ++i) {
-        for (size_t k = 0; k < MSM_C; ++k) {
+
+    for (size_t i = 0; i < chunk_size; ++i)
+    {
+        for (size_t k = 0; k < MSM_C; ++k)
+        {
             Mpz::addmul(X_hat[i], X[k * chunk_size + i], r_powers[MSM_C - 1 - k]);
         }
     }
-    
+
     // Compute M_hat = \prod_{i=0}^{N/c - 1} G_hat_i^{X_hat_i}
     QFI M_hat;
     // We use the basic nupow for the verifier MSM, which uses Pippenger internally if possible.
     C.nupow(M_hat, G_hat, X_hat, 7);
-    
+
     // Subtract cross terms: \sum_{j \neq k} r^{c - 1 + j - k} T_{j,k}
     QFI cross_sum = C.one();
     size_t hint_idx = 0;
-    
-    for (size_t j = 0; j < MSM_C; ++j) {
-        for (size_t k = 0; k < MSM_C; ++k) {
-            if (j == k) continue;
-            
+
+    for (size_t j = 0; j < MSM_C; ++j)
+    {
+        for (size_t k = 0; k < MSM_C; ++k)
+        {
+            if (j == k)
+                continue;
+
             size_t power_idx = MSM_C - 1 + j - k;
             Mpz r_coeff = Mpz(1ul);
-            for (size_t p = 0; p < power_idx; ++p) {
+            for (size_t p = 0; p < power_idx; ++p)
+            {
                 Mpz::mul(r_coeff, r_coeff, r_delegation);
             }
-            
+
             QFI term;
             C.nupow(term, hint.cross_terms[hint_idx++], r_coeff);
             C.nucomp(cross_sum, cross_sum, term);
         }
     }
-    
+
     // M_scaled = M_hat * cross_sum^{-1}
     QFI cross_sum_inv(cross_sum);
     cross_sum_inv.neg();

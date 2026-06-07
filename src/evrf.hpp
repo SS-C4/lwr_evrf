@@ -15,11 +15,13 @@ namespace BICYCL
 // Parameter class for eVRF configuration
 struct eVRFParams
 {
-    size_t n; // Vector dimension
-    Mpz p;    // Hash output modulus (H(x) values in Z_p)
-    Mpz q;    // Key modulus / rounding modulus (k in Z_q, q multiple of p)
+    size_t n;          // Vector dimension
+    Mpz p;             // Hash output modulus (H(x) values in Z_p)
+    Mpz q;             // Key modulus / rounding modulus (k in Z_q, q multiple of p)
+    size_t stat_sec_bits; // Statistical security parameter for RLC checks
 
-    eVRFParams(size_t n, const Mpz &p, const Mpz &q) : n(n), p(p), q(q)
+    eVRFParams(size_t n, const Mpz &p, const Mpz &q, size_t stat_sec_bits = STAT_SEC_BITS)
+        : n(n), p(p), q(q), stat_sec_bits(stat_sec_bits)
     {
     }
 };
