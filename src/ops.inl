@@ -5,6 +5,7 @@ namespace BICYCL
 {
 inline size_t TABLE_W = 10;
 inline size_t STAT_SEC_BITS = 80; // statistical security parameter for RLC checks
+inline bool VERIFIER_PARALLEL = true; // global flag: enable/disable verifier parallelism
 
 // Two table precomputation for NUPOW
 // Algorithm 3.45 in Guide to Elliptic Curve Cryptography, Hankerson, Menezes, Vanstone
@@ -86,7 +87,7 @@ inline void nupow_fast(const ClassGroup &C, QFI &r, const QFI &f, const Mpz &n, 
 
     std::vector<QFI> all_r_updates(e);
 
-#pragma omp parallel for if (!omp_in_parallel() && !is_verifier)
+#pragma omp parallel for if (!omp_in_parallel() && (VERIFIER_PARALLEL || !is_verifier))
     for (int i = 0; i < e; i++)
     {
         C.nucomp(all_r_updates[i], tab1[first_exps[i]], tab2[second_exps[i]]);
@@ -185,6 +186,57 @@ inline void msm_pipp(const ClassGroup &C, QFI &res, const size_t len, const QFI 
     res = tmp1;
 }
 
+inline void nupow_parallel(const ClassGroup &C, QFI &res, const std::vector<QFI> &bases, const std::vector<Mpz> &exponents, unsigned int w)
+{
+    size_t len = bases.size();
+    if (len == 0)
+    {
+        res = C.one();
+        return;
+    }
+
+    if (!VERIFIER_PARALLEL || omp_in_parallel() || len < 100)
+    {
+        C.nupow(res, bases, exponents, w);
+        return;
+    }
+
+    int num_threads = 1;
+#pragma omp parallel
+    {
+#pragma omp single
+        num_threads = omp_get_num_threads();
+    }
+
+    if (num_threads <= 1)
+    {
+        C.nupow(res, bases, exponents, w);
+        return;
+    }
+
+    std::vector<QFI> thread_results(num_threads, C.one());
+    size_t items_per_thread = (len + num_threads - 1) / num_threads;
+
+#pragma omp parallel for
+    for (int t = 0; t < num_threads; ++t)
+    {
+        size_t start = t * items_per_thread;
+        size_t end = std::min(start + items_per_thread, len);
+        if (start < end)
+        {
+            std::vector<QFI> sub_bases(bases.begin() + start, bases.begin() + end);
+            std::vector<Mpz> sub_exponents(exponents.begin() + start, exponents.begin() + end);
+            C.nupow(thread_results[t], sub_bases, sub_exponents, w);
+        }
+    }
+
+    res = C.one();
+    for (int t = 0; t < num_threads; ++t)
+    {
+        C.nucomp(res, res, thread_results[t]);
+    }
+}
+
 } // namespace BICYCL
 
 namespace BICYCL
@@ -276,8 +328,8 @@ inline void msm_delegation_verify(const ClassGroup &C, const std::vector<QFI> &G
 
     // Compute M_hat = \prod_{i=0}^{N/c - 1} G_hat_i^{X_hat_i}
     QFI M_hat;
-    // We use the basic nupow for the verifier MSM, which uses Pippenger internally if possible.
-    C.nupow(M_hat, G_hat, X_hat, 7);
+    // Use parallel MSM
+    nupow_parallel(C, M_hat, G_hat, X_hat, 7);
 
     // Subtract cross terms: \sum_{j \neq k} r^{c - 1 + j - k} T_{j,k}
     QFI cross_sum = C.one();

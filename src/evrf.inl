@@ -298,6 +298,7 @@ inline std::vector<bool> BatchEVRF::verify(RandGen &randgen, const ECGroup &EC)
     {
         std::cout << "Batch PoEVec verify failed!" << std::endl;
         // Fall back to individual verification to identify which failed
+#pragma omp parallel for if (VERIFIER_PARALLEL && !omp_in_parallel())
         for (size_t i = 0; i < N; ++i)
         {
             if (!instances[i]->poevec_proof->verify())
@@ -318,6 +319,7 @@ inline std::vector<bool> BatchEVRF::verify(RandGen &randgen, const ECGroup &EC)
     if (!ok_quad2)
     {
         std::cout << "Batch ZKQuad2 verify failed!" << std::endl;
+#pragma omp parallel for if (VERIFIER_PARALLEL && !omp_in_parallel())
         for (size_t i = 0; i < N; ++i)
         {
             if (!instances[i]->quad2_proof->verify())
@@ -338,6 +340,7 @@ inline std::vector<bool> BatchEVRF::verify(RandGen &randgen, const ECGroup &EC)
     if (!ok_link)
     {
         std::cout << "Batch PoLink verify failed!" << std::endl;
+#pragma omp parallel for if (VERIFIER_PARALLEL && !omp_in_parallel())
         for (size_t i = 0; i < N; ++i)
         {
             if (!instances[i]->link_proof->verify(EC))

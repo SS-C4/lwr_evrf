@@ -1,5 +1,6 @@
 #include "proofs.hpp"
 #include <iostream>
+#include <omp.h>
 
 namespace BICYCL
 {
@@ -88,8 +89,13 @@ inline bool PoEProof::verify()
         Mpz::mod(r, x, l);
 
         QFI Ql, gr;
-        C.nupow(Ql, Q, l); // Base Q has no precomputed tables
-        nupow_fast(C, gr, gen, r, max_bitlen, BICYCL::TABLE_W, tab1, tab2, true);
+#pragma omp parallel sections if (VERIFIER_PARALLEL && !omp_in_parallel())
+        {
+#pragma omp section
+            { C.nupow(Ql, Q, l); }
+#pragma omp section
+            { nupow_fast(C, gr, gen, r, max_bitlen, BICYCL::TABLE_W, tab1, tab2, true); }
+        }
 
         lhs = w;
         C.nucomp(rhs, Ql, gr);
@@ -103,12 +109,13 @@ inline bool PoEProof::verify()
         Mpz::mod(r, x, l);
 
         QFI Ql, ur;
-        C.nupow(Ql, Q, l); // Base Q has no precomputed tables
-        // ur = u^r. PoEProof doesn't have tables for u by default, only for gen.
-        // Wait, if PoEProof was created with u, it might not have tables.
-        // Looking at PoEProof::prove(x, u, w), it uses C.nupow(Q, u, q).
-        // So we keep C.nupow for ur as well.
-        C.nupow(ur, u, r);
+#pragma omp parallel sections if (VERIFIER_PARALLEL && !omp_in_parallel())
+        {
+#pragma omp section
+            { C.nupow(Ql, Q, l); }
+#pragma omp section
+            { C.nupow(ur, u, r); }
+        }
 
         lhs = w;
         C.nucomp(rhs, Ql, ur);
@@ -208,10 +215,6 @@ inline bool PoEVecProof::verify()
 {
     Mpz l = hash_to_prime(x, u, w);
 
-    // Compute Q^l separately
-    QFI Ql;
-    C.nupow(Ql, Q, l);
-
     // MSM: prod_i gen_list[i]^{r_i}  (same bases for all instances with same key)
     std::vector<QFI> bases;
     bases.reserve(x.size());
@@ -231,6 +234,9 @@ inline bool PoEVecProof::verify()
         size_t padded_size = setup->gen_list.size();
         exponents.resize(padded_size, BICYCL::Mpz(0ul));
 
+        QFI Ql;
+        C.nupow(Ql, Q, l);
+        
         QFI msm_result_scaled;
         msm_delegation_verify(C, setup->G_hat, exponents, setup->r_delegation, msm_hint, msm_result_scaled);
 
@@ -241,8 +247,13 @@ inline bool PoEVecProof::verify()
         }
 
         QFI w_pow, Ql_pow;
-        C.nupow(w_pow, w, r_power_c);
-        C.nupow(Ql_pow, Ql, r_power_c);
+#pragma omp parallel sections if (VERIFIER_PARALLEL && !omp_in_parallel())
+        {
+#pragma omp section
+            { C.nupow(w_pow, w, r_power_c); }
+#pragma omp section
+            { C.nupow(Ql_pow, Ql, r_power_c); }
+        }
 
         QFI rhs;
         C.nucomp(rhs, Ql_pow, msm_result_scaled);
@@ -251,8 +262,11 @@ inline bool PoEVecProof::verify()
     }
     else
     {
+        QFI Ql;
+        C.nupow(Ql, Q, l);
+
         QFI msm_result;
-        C.nupow(msm_result, bases, exponents, 7);
+        BICYCL::nupow_parallel(C, msm_result, bases, exponents, 7);
 
         // rhs = Q^l * MSM
         QFI rhs;
@@ -297,14 +311,27 @@ inline bool PoEVecProof::batch_verify(RandGen &randgen, std::vector<PoEVecProof 
     // RHS exponents: sum_i alpha_i * r_{i,j} for each j
     std::vector<Mpz> combined_exp(n, Mpz(0ul));
 
+    // Phase 1: Parallel per-instance computation
+    std::vector<Mpz> l_vec(N);
+    std::vector<QFI> terms(N);
+    std::vector<std::vector<Mpz>> r_vecs(N);
+
+    for (size_t i = 0; i < N; ++i)
+    {
+        l_vec[i] = hash_to_prime(proofs[i]->x, proofs[i]->u, proofs[i]->w);
+        r_vecs[i].resize(proofs[i]->x.size());
+        for (size_t j = 0; j < proofs[i]->x.size(); ++j)
+            Mpz::mod(r_vecs[i][j], proofs[i]->x[j], l_vec[i]);
+    }
+
+#pragma omp parallel for if (VERIFIER_PARALLEL && !omp_in_parallel())
     for (size_t i = 0; i < N; ++i)
     {
         PoEVecProof &pf = *proofs[i];
-        Mpz l = hash_to_prime(pf.x, pf.u, pf.w);
 
         // Compute Q_i^{l_i}
         QFI Ql;
-        C.nupow(Ql, pf.Q, l);
+        C.nupow(Ql, pf.Q, l_vec[i]);
 
         // w_i * (Q_i^{l_i})^{-1}
         QFI Ql_neg(Ql);
@@ -313,16 +340,17 @@ inline bool PoEVecProof::batch_verify(RandGen &randgen, std::vector<PoEVecProof 
         C.nucomp(w_over_Ql, pf.w, Ql_neg);
 
         // (w_i / Q_i^{l_i})^{alpha_i}
-        QFI term;
-        C.nupow(term, w_over_Ql, alpha[i]);
-        C.nucomp(lhs, lhs, term);
+        C.nupow(terms[i], w_over_Ql, alpha[i]);
+    }
 
-        // Accumulate combined exponents: combined_exp[j] += alpha_i * r_{i,j}
-        for (size_t j = 0; j < pf.x.size(); ++j)
+    // Phase 2: Sequential accumulation
+    for (size_t i = 0; i < N; ++i)
+    {
+        C.nucomp(lhs, lhs, terms[i]);
+
+        for (size_t j = 0; j < proofs[i]->x.size(); ++j)
         {
-            Mpz r_j;
-            Mpz::mod(r_j, pf.x[j], l);
-            Mpz::addmul(combined_exp[j], alpha[i], r_j);
+            Mpz::addmul(combined_exp[j], alpha[i], r_vecs[i][j]);
         }
     }
 
@@ -334,14 +362,24 @@ inline bool PoEVecProof::batch_verify(RandGen &randgen, std::vector<PoEVecProof 
         size_t num_cross_terms = proofs[0]->msm_hint.cross_terms.size();
         combined_hint.cross_terms.resize(num_cross_terms, C.one());
 
-        for (size_t i = 0; i < N; ++i)
+        // Parallelize cross term exponentiations per-instance
+        // Each (i, m) pair produces an independent exponentiation
+        size_t total_cross_ops = N * num_cross_terms;
+        std::vector<QFI> cross_terms_flat(total_cross_ops);
+
+#pragma omp parallel for if (VERIFIER_PARALLEL && !omp_in_parallel())
+        for (size_t idx = 0; idx < total_cross_ops; ++idx)
         {
-            for (size_t m = 0; m < num_cross_terms; ++m)
-            {
-                QFI term;
-                C.nupow(term, proofs[i]->msm_hint.cross_terms[m], alpha[i]);
-                C.nucomp(combined_hint.cross_terms[m], combined_hint.cross_terms[m], term);
-            }
+            size_t i = idx / num_cross_terms;
+            size_t m = idx % num_cross_terms;
+            C.nupow(cross_terms_flat[idx], proofs[i]->msm_hint.cross_terms[m], alpha[i]);
+        }
+
+        // Sequential accumulation of cross terms
+        for (size_t idx = 0; idx < total_cross_ops; ++idx)
+        {
+            size_t m = idx % num_cross_terms;
+            C.nucomp(combined_hint.cross_terms[m], combined_hint.cross_terms[m], cross_terms_flat[idx]);
         }
 
         QFI msm_result_scaled;
@@ -362,7 +400,7 @@ inline bool PoEVecProof::batch_verify(RandGen &randgen, std::vector<PoEVecProof 
     {
         // RHS: single MSM over gen_list with combined exponents
         QFI rhs;
-        C.nupow(rhs, proofs[0]->setup->gen_list, combined_exp, 7);
+        BICYCL::nupow_parallel(C, rhs, proofs[0]->setup->gen_list, combined_exp, 7);
 
         return lhs == rhs;
     }
@@ -408,13 +446,21 @@ inline bool ZKPoKRePProof::verify()
     Mpz l = hash_to_prime(A, w);
     Mpz c = hash(l);
 
-    QFI lhs, rhs;
-    C.nupow(lhs, w, c);
-    C.nucomp(lhs, lhs, A);
+    QFI lhs_wc, Ql, gr;
+#pragma omp parallel sections if (VERIFIER_PARALLEL && !omp_in_parallel())
+    {
+#pragma omp section
+        { C.nupow(lhs_wc, w, c); }
+#pragma omp section
+        { C.nupow(Ql, Q, l); }
+#pragma omp section
+        { nupow_fast(C, gr, gen, r, max_bitlen, BICYCL::TABLE_W, tab1, tab2, true); }
+    }
 
-    QFI Ql, gr;
-    C.nupow(Ql, Q, l); // Base Q has no precomputed tables
-    nupow_fast(C, gr, gen, r, max_bitlen, BICYCL::TABLE_W, tab1, tab2, true);
+    QFI lhs;
+    C.nucomp(lhs, lhs_wc, A);
+
+    QFI rhs;
     C.nucomp(rhs, Ql, gr);
 
     return lhs == rhs;
@@ -534,30 +580,54 @@ inline bool ZKQuadProof::verify()
     Mpz l = hash_to_prime(A, w, Y, B);
     Mpz c = hash(l);
 
-    // Check Aw^c == Q^l * prod_i gen_i^{r_i}
-    QFI lhs, rhs;
-    C.nupow(lhs, w, c);
-    C.nucomp(lhs, lhs, A);
+    // Parallelize all independent exponentiations
+    QFI lhs_wc, Ql;
+    std::vector<QFI> gri_vec(n);
+    QFI lhs2_Yc, Qyl, grn;
 
-    QFI Ql, gr;
-    C.nupow(Ql, Q, l); // Base Q has no precomputed tables
-    rhs = Ql;
+#pragma omp parallel if (VERIFIER_PARALLEL && !omp_in_parallel())
+    {
+        // First check: Aw^c == Q^l * prod_i gen_i^{r_i}
+#pragma omp sections nowait
+        {
+#pragma omp section
+            { C.nupow(lhs_wc, w, c); }
+#pragma omp section
+            { C.nupow(Ql, Q, l); }
+        }
+#pragma omp for nowait
+        for (size_t i = 0; i < n; ++i)
+        {
+            nupow_fast(C, gri_vec[i], gen[i], r[i], max_bitlen[i], BICYCL::TABLE_W, tab1[i], tab2[i], true);
+        }
+        // Second check: BY^c == Qy^l * gen_n^{r_n}
+#pragma omp sections
+        {
+#pragma omp section
+            { C.nupow(lhs2_Yc, Y, c); }
+#pragma omp section
+            { C.nupow(Qyl, Qy, l); }
+#pragma omp section
+            { nupow_fast(C, grn, gen[n], r[n], max_bitlen[n], BICYCL::TABLE_W, tab1[n], tab2[n], true); }
+        }
+    }
+
+    // First check accumulation
+    QFI lhs;
+    C.nucomp(lhs, lhs_wc, A);
+
+    QFI rhs = Ql;
     for (size_t i = 0; i < n; ++i)
     {
-        QFI gri;
-        nupow_fast(C, gri, gen[i], r[i], max_bitlen[i], BICYCL::TABLE_W, tab1[i], tab2[i], true);
-        C.nucomp(rhs, rhs, gri);
+        C.nucomp(rhs, rhs, gri_vec[i]);
     }
     bool first_check = (lhs == rhs);
 
-    // Check BY^c == Qy^l * gen_n^{r_n}
-    QFI lhs2, rhs2;
-    C.nupow(lhs2, Y, c); // Base Y has no precomputed tables
-    C.nucomp(lhs2, lhs2, B);
+    // Second check accumulation
+    QFI lhs2;
+    C.nucomp(lhs2, lhs2_Yc, B);
 
-    QFI Qyl, grn;
-    C.nupow(Qyl, Qy, l); // Base Qy has no precomputed tables
-    nupow_fast(C, grn, gen[n], r[n], max_bitlen[n], BICYCL::TABLE_W, tab1[n], tab2[n], true);
+    QFI rhs2;
     C.nucomp(rhs2, Qyl, grn);
     bool second_check = (lhs2 == rhs2);
 
@@ -771,23 +841,35 @@ inline bool ZKQuad2Proof::verify()
     std::vector<QFI> grj_tmps(flat_idx.size());
     QFI lhs2, Qyl, grn;
 
-    for (size_t t = 0; t < m; ++t)
+#pragma omp parallel if (VERIFIER_PARALLEL && !omp_in_parallel())
     {
-        C.nupow(lhs_t[t], Xcomm[t], c); // Xcomm has no precomputed tables
+#pragma omp for nowait
+        for (size_t t = 0; t < m; ++t)
+        {
+            C.nupow(lhs_t[t], Xcomm[t], c);
+        }
+#pragma omp for nowait
+        for (size_t t = 0; t < m; ++t)
+        {
+            C.nupow(rhs_t[t], Qcomm[t], l);
+        }
+#pragma omp for nowait
+        for (size_t i = 0; i < flat_idx.size(); ++i)
+        {
+            size_t j = std::get<1>(flat_idx[i]);
+            size_t t_idx = std::get<0>(flat_idx[i]);
+            nupow_fast(C, grj_tmps[i], gen[j], r[t_idx][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j], true);
+        }
+#pragma omp sections
+        {
+#pragma omp section
+            { C.nupow(lhs2, Y, c); }
+#pragma omp section
+            { C.nupow(Qyl, Qy, l); }
+#pragma omp section
+            { nupow_fast(C, grn, gen[N], r_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N], true); }
+        }
     }
-    for (size_t t = 0; t < m; ++t)
-    {
-        C.nupow(rhs_t[t], Qcomm[t], l); // Qcomm has no precomputed tables
-    }
-    for (size_t i = 0; i < flat_idx.size(); ++i)
-    {
-        size_t t = std::get<0>(flat_idx[i]);
-        size_t j = std::get<1>(flat_idx[i]);
-        nupow_fast(C, grj_tmps[i], gen[j], r[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j], true);
-    }
-    C.nupow(lhs2, Y, c); // Y has no precomputed tables
-    C.nupow(Qyl, Qy, l); // Qy has no precomputed tables
-    nupow_fast(C, grn, gen[N], r_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N], true);
 
     // For each t: Q_t^l * prod_j g_j^{r_{t,j}} == A_t * X_t^c
     for (size_t t = 0; t < m; ++t)
@@ -891,6 +973,10 @@ inline bool ZKQuad2Proof::batch_verify(RandGen &randgen, std::vector<ZKQuad2Proo
         QFI lhs_combined = C.one();
         std::vector<Mpz> combined_exp(nt[t], Mpz(0ul));
 
+        // Phase 1: Parallel per-instance residual computation
+        std::vector<QFI> residual_terms(N_proofs);
+
+#pragma omp parallel for if (VERIFIER_PARALLEL && !omp_in_parallel())
         for (size_t i = 0; i < N_proofs; ++i)
         {
             // X_{i,t}^{c_i}
@@ -909,22 +995,29 @@ inline bool ZKQuad2Proof::batch_verify(RandGen &randgen, std::vector<ZKQuad2Proo
             C.nucomp(residual, residual, Ql_neg);
 
             // Raise to α_i (80-bit, cheap)
-            QFI term;
-            C.nupow(term, residual, alpha[i]);
-            C.nucomp(lhs_combined, lhs_combined, term);
+            C.nupow(residual_terms[i], residual, alpha[i]);
+        }
 
-            // Accumulate combined exponents for generators
+        // Phase 2: Sequential accumulation
+        for (size_t i = 0; i < N_proofs; ++i)
+        {
+            C.nucomp(lhs_combined, lhs_combined, residual_terms[i]);
+
             for (size_t j = 0; j < nt[t]; ++j)
                 Mpz::addmul(combined_exp[j], alpha[i], proofs[i]->r[t][j]);
         }
 
         // RHS: ∏_j g_j^{combined_exp_j}
         QFI rhs_combined = C.one();
+        std::vector<QFI> grj_vec(nt[t]);
+#pragma omp parallel for if (VERIFIER_PARALLEL && !omp_in_parallel())
         for (size_t j = 0; j < nt[t]; ++j)
         {
-            QFI grj;
-            nupow_fast(C, grj, gen[j], combined_exp[j], mbl[j], TABLE_W, t1[j], t2[j], true);
-            C.nucomp(rhs_combined, rhs_combined, grj);
+            nupow_fast(C, grj_vec[j], gen[j], combined_exp[j], mbl[j], TABLE_W, t1[j], t2[j], true);
+        }
+        for (size_t j = 0; j < nt[t]; ++j)
+        {
+            C.nucomp(rhs_combined, rhs_combined, grj_vec[j]);
         }
 
         if (!(lhs_combined == rhs_combined))
@@ -938,6 +1031,10 @@ inline bool ZKQuad2Proof::batch_verify(RandGen &randgen, std::vector<ZKQuad2Proo
     QFI lhs_yb = C.one();
     Mpz combined_r_last(0ul);
 
+    // Phase 1: Parallel per-instance Y/B residual computation
+    std::vector<QFI> yb_terms(N_proofs);
+
+#pragma omp parallel for if (VERIFIER_PARALLEL && !omp_in_parallel())
     for (size_t i = 0; i < N_proofs; ++i)
     {
         QFI Yc;
@@ -952,10 +1049,13 @@ inline bool ZKQuad2Proof::batch_verify(RandGen &randgen, std::vector<ZKQuad2Proo
         Qyl_neg.neg();
         C.nucomp(residual, residual, Qyl_neg);
 
-        QFI term;
-        C.nupow(term, residual, alpha[i]);
-        C.nucomp(lhs_yb, lhs_yb, term);
+        C.nupow(yb_terms[i], residual, alpha[i]);
+    }
 
+    // Phase 2: Sequential accumulation
+    for (size_t i = 0; i < N_proofs; ++i)
+    {
+        C.nucomp(lhs_yb, lhs_yb, yb_terms[i]);
         Mpz::addmul(combined_r_last, alpha[i], proofs[i]->r_last);
     }
 
@@ -1053,23 +1153,32 @@ inline bool PoLinkProof::verify(const ECGroup &EC)
     Mpz::mul(l, l, EC.order());
     Mpz c = hash(l);
 
-    // CL check
-    QFI lhs, rhs;
-    C.nupow(lhs, wc, c);
-    C.nucomp(lhs, lhs, Ac);
-
-    QFI Qql, gr;
-    C.nupow(Qql, Qc, l); // Base Qc has no precomputed tables
-    nupow_fast(C, gr, gc, r, max_bitlen, BICYCL::TABLE_W, tab1, tab2, true);
-    C.nucomp(rhs, Qql, gr);
-
-    // EC check
-    ECPoint lhs_ec(EC), rhs_ec(EC);
+    // CL check: parallelize wc^c, Qc^l, gc^r
+    // EC check: run sequentially (thread unsafe shared OpenSSL context and very cheap)
+    QFI lhs_wc, Qql, gr;
     Mpz rmodq = r;
     Mpz::mod(rmodq, r, EC.order());
+    ECPoint lhs_ec(EC), rhs_ec(EC);
+
+#pragma omp parallel sections if (VERIFIER_PARALLEL && !omp_in_parallel())
+    {
+#pragma omp section
+        { C.nupow(lhs_wc, wc, c); }
+#pragma omp section
+        { C.nupow(Qql, Qc, l); }
+#pragma omp section
+        { nupow_fast(C, gr, gc, r, max_bitlen, BICYCL::TABLE_W, tab1, tab2, true); }
+    }
+
     EC.scal_mul_gen(lhs_ec, BN(rmodq));
     EC.scal_mul(rhs_ec, BN(c), wec);
     EC.ec_add(rhs_ec, rhs_ec, Aec);
+
+    QFI lhs;
+    C.nucomp(lhs, lhs_wc, Ac);
+
+    QFI rhs;
+    C.nucomp(rhs, Qql, gr);
 
     bool cl_ok = (lhs == rhs);
     bool ec_ok = EC.ec_point_eq(lhs_ec, rhs_ec);
@@ -1122,6 +1231,10 @@ inline bool PoLinkProof::batch_verify(RandGen &randgen, std::vector<PoLinkProof 
     QFI lhs_cl = C.one();
     Mpz combined_r(0ul);
 
+    // Phase 1: Parallel per-instance CL residual computation
+    std::vector<QFI> cl_terms(N);
+
+#pragma omp parallel for if (VERIFIER_PARALLEL && !omp_in_parallel())
     for (size_t i = 0; i < N; ++i)
     {
         // w_{c,i}^{c_i}
@@ -1140,11 +1253,13 @@ inline bool PoLinkProof::batch_verify(RandGen &randgen, std::vector<PoLinkProof 
         C.nucomp(residual, residual, Ql_neg);
 
         // Raise to α_i (80-bit, cheap)
-        QFI term;
-        C.nupow(term, residual, alpha[i]);
-        C.nucomp(lhs_cl, lhs_cl, term);
+        C.nupow(cl_terms[i], residual, alpha[i]);
+    }
 
-        // Accumulate combined exponent for g_c
+    // Phase 2: Sequential accumulation
+    for (size_t i = 0; i < N; ++i)
+    {
+        C.nucomp(lhs_cl, lhs_cl, cl_terms[i]);
         Mpz::addmul(combined_r, alpha[i], proofs[i]->r);
     }
 
@@ -1155,8 +1270,9 @@ inline bool PoLinkProof::batch_verify(RandGen &randgen, std::vector<PoLinkProof 
     if (!cl_ok)
         std::cout << "PoLink batch verify failed at CL check" << std::endl;
 
-    // ---- EC checks (per-instance, cheap) ----
-    bool ec_ok = true;
+    // ---- EC checks (per-instance, cheap — sequential) ----
+    std::vector<bool> ec_results(N, true);
+
     for (size_t i = 0; i < N; ++i)
     {
         ECPoint lhs_ec(EC), rhs_ec(EC);
@@ -1167,6 +1283,15 @@ inline bool PoLinkProof::batch_verify(RandGen &randgen, std::vector<PoLinkProof 
         EC.ec_add(rhs_ec, rhs_ec, proofs[i]->Aec);
 
         if (!EC.ec_point_eq(lhs_ec, rhs_ec))
+        {
+            ec_results[i] = false;
+        }
+    }
+
+    bool ec_ok = true;
+    for (size_t i = 0; i < N; ++i)
+    {
+        if (!ec_results[i])
         {
             std::cout << "PoLink batch verify failed at EC check for instance " << i << std::endl;
             ec_ok = false;

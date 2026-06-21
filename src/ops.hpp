@@ -8,6 +8,11 @@
 namespace BICYCL
 {
 
+// Global flag to enable/disable verifier parallelism.
+// When true, verify functions use OpenMP parallel regions for independent exponentiations.
+// When false, verifier runs single-threaded (legacy behavior).
+extern bool VERIFIER_PARALLEL;
+
 void nupow_precomp(const ClassGroup &C, QFI *tab1, QFI *tab2, const QFI &f, size_t exp_bits);
 
 void nupow_fast(const ClassGroup &C, QFI &r, const QFI &f, const Mpz &n, size_t t, uint8_t w, const QFI *tab1,
