@@ -7,7 +7,7 @@ namespace BICYCL
 inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
                   const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen)
     : params(params), Cl(C), gc(gc), quad_gen(quad_gen), wec(EC), k(k),
-      gc_max_bitlen(max_bitlen.empty() ? 0 : max_bitlen[0]), owns_tables_(true)
+      gc_max_bitlen(max_bitlen.empty() ? 0 : max_bitlen[0]), quad_max_bitlen(max_bitlen), owns_tables_(true)
 {
     size_t tab_size = 1ULL << BICYCL::TABLE_W;
     quad_tab1.resize(quad_gen.size());
@@ -23,10 +23,12 @@ inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup 
 
     // Step 1: PoEVec with base=g_1, multipliers=k
     poevec_proof.emplace(C, gc, k, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
-    // Step 3: ZKQuad2 — m=4 commitments, nt={1, 4, 1, 1}
-    quad2_proof.emplace(C, quad_gen, max_bitlen, std::vector<size_t>{1, 4, 1, 1}, quad_tab1, quad_tab2);
-    // Step 4: PoLink — CL generator=g_1, EC generator
-    link_proof.emplace(C, gc, EC, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
+    // Step 3: ZKQuad2 — m=4 commitments, nt={1, 4, 2, 1}
+    quad2_proof.emplace(C, quad_gen, max_bitlen, std::vector<size_t>{1, 4, 2, 1}, quad_tab1, quad_tab2);
+    // Step 4: PoLink — link g_1 coordinate of a g_1/g_2 commitment to the EC output
+    link_proof.emplace(C, quad_gen[0], quad_gen[1], EC, std::vector<size_t>{max_bitlen[0], max_bitlen[1]},
+                       std::vector<QFI *>{quad_tab1[0], quad_tab1[1]},
+                       std::vector<QFI *>{quad_tab2[0], quad_tab2[1]});
 }
 
 // Constructor (borrows shared tables and setup, does not own them)
@@ -35,15 +37,17 @@ inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup 
                   std::vector<QFI *> &shared_tab1, std::vector<QFI *> &shared_tab2,
                   std::shared_ptr<PoEVecSetup> shared_setup_ptr)
     : params(params), Cl(C), gc(gc), quad_gen(quad_gen), wec(EC), k(k),
-      gc_max_bitlen(max_bitlen.empty() ? 0 : max_bitlen[0]), quad_tab1(shared_tab1), quad_tab2(shared_tab2),
+      gc_max_bitlen(max_bitlen.empty() ? 0 : max_bitlen[0]), quad_max_bitlen(max_bitlen), quad_tab1(shared_tab1), quad_tab2(shared_tab2),
       owns_tables_(false)
 {
     // Step 1: PoEVec with base=g_1, multipliers=k (use pre-computed setup)
     poevec_proof.emplace(C, gc, k, shared_setup_ptr, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
-    // Step 3: ZKQuad2 — m=4 commitments, nt={1, 4, 1, 1}
-    quad2_proof.emplace(C, quad_gen, max_bitlen, std::vector<size_t>{1, 4, 1, 1}, quad_tab1, quad_tab2);
-    // Step 4: PoLink — CL generator=g_1, EC generator
-    link_proof.emplace(C, gc, EC, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
+    // Step 3: ZKQuad2 — m=4 commitments, nt={1, 4, 2, 1}
+    quad2_proof.emplace(C, quad_gen, max_bitlen, std::vector<size_t>{1, 4, 2, 1}, quad_tab1, quad_tab2);
+    // Step 4: PoLink — link g_1 coordinate of a g_1/g_2 commitment to the EC output
+    link_proof.emplace(C, quad_gen[0], quad_gen[1], EC, std::vector<size_t>{max_bitlen[0], max_bitlen[1]},
+                       std::vector<QFI *>{quad_tab1[0], quad_tab1[1]},
+                       std::vector<QFI *>{quad_tab2[0], quad_tab2[1]});
 }
 
 inline eVRF::~eVRF()
@@ -61,6 +65,14 @@ inline eVRF::~eVRF()
 // Prove: hx = H(x) hash values, wec = Y_ec = g_ec^{F_k(x)}
 inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGroup &EC, const ECPoint &wec)
 {
+    if (hx.size() != params.n)
+        throw std::invalid_argument("eVRF::prove: hash vector has the wrong dimension");
+    for (const Mpz &h : hx)
+    {
+        if (h < 0L || h >= params.q)
+            throw std::invalid_argument("eVRF::prove: hash coordinates must be canonical Z_q values");
+    }
+
     this->hx = hx;
     this->wec = wec;
 
@@ -90,11 +102,12 @@ inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGr
     // d = floor(ip_scaled / q), r = ip_scaled mod q
     Mpz::fdiv_qr(d_val, r_val, ip_scaled, q_param);
 
-    // Decompose r * (q - r) into four squares via go-lfs
-    Mpz q_minus_r;
-    Mpz::sub(q_minus_r, q_param, r_val);
+    // Decompose r * (q - 1 - r) into four squares via go-lfs.
+    Mpz q_minus_one_minus_r;
+    Mpz::sub(q_minus_one_minus_r, q_param, Mpz(1ul));
+    Mpz::sub(q_minus_one_minus_r, q_minus_one_minus_r, r_val);
     Mpz target;
-    Mpz::mul(target, r_val, q_minus_r);
+    Mpz::mul(target, r_val, q_minus_one_minus_r);
 
     std::stringstream ss;
     ss << target;
@@ -134,18 +147,32 @@ inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGr
         throw std::runtime_error("lfs_solve returned bad format: " + res);
     }
 
+    // The paper's simulation argument fixes a nonzero coordinate on g_2 whenever the
+    // decomposition target is nonzero. Move any such coordinate into that position.
+    if (target != 0ul)
+    {
+        size_t nonzero = 0;
+        while (nonzero < four_sq.size() && four_sq[nonzero] == 0ul)
+            ++nonzero;
+        if (nonzero == four_sq.size())
+            throw std::runtime_error("four-square decomposition is zero for a nonzero target");
+        std::swap(four_sq[1], four_sq[nonzero]);
+    }
+
+    rho_val = randgen.random_mpz(zk_bound(Cl));
+
     // ---- Step 3: ZKQuad2 ----
     // Commitments:
     //   t=0: X_0 = g_1^s (= C, where s = ip_scaled), n_0=1
     //   t=1: X_1 = g_1^{a1} g_2^{a2} g_3^{a3} g_4^{a4}, n_1=4
-    //   t=2: X_2 = g_1^d, n_2=1
+    //   t=2: X_2 = g_1^d g_2^rho, n_2=2
     //   t=3: X_3 = g_1^1 (dummy, known value), n_3=1
 
     // Witness values x[t][j]
     std::vector<std::vector<Mpz>> quad_x(4);
     quad_x[0] = {ip_scaled}; // s
     quad_x[1] = four_sq;     // a_1, a_2, a_3, a_4
-    quad_x[2] = {d_val};     // d
+    quad_x[2] = {d_val, rho_val}; // d, rho
     quad_x[3] = {Mpz(1ul)};  // dummy = 1
 
     // Compute commitments X_t = prod_j g_j^{x_{t,j}}
@@ -160,19 +187,28 @@ inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGr
                            quad_tab2[j]);
         Cl.nucomp(Xcomm[1], Xcomm[1], tmp);
     }
-    // X_2 = g_1^d
-    BICYCL::nupow_fast(Cl, Xcomm[2], gc, d_val, gc_max_bitlen, BICYCL::TABLE_W, quad_tab1[0], quad_tab2[0]);
+    // X_2 = g_1^d g_2^rho
+    QFI g1d, g2rho;
+    BICYCL::nupow_fast(Cl, g1d, quad_gen[0], d_val, quad_max_bitlen[0], BICYCL::TABLE_W, quad_tab1[0], quad_tab2[0]);
+    BICYCL::nupow_fast(Cl, g2rho, quad_gen[1], rho_val, quad_max_bitlen[1], BICYCL::TABLE_W, quad_tab1[1], quad_tab2[1]);
+    Cl.nucomp(Xcomm[2], g1d, g2rho);
     // X_3 = g_1^1 (dummy)
     Xcomm[3] = gc; // g_1^1 = g_1
 
     // Quadratic constraints: sum a_{t,t',j,j'} x_{t,j} x_{t',j'} = 0
-    // Expanded: a1^2 + a2^2 + a3^2 + a4^2 + s^2 - 2q*s*d + q^2*d^2 + q^2*d - q*s = 0
+    // Expanded: sum a_j^2 + s^2 - 2q*s*d + q^2*d^2 -(q-1)*s + q(q-1)*d = 0.
+    // rho is present only in the commitment; every quadratic coefficient involving it is zero.
+    Mpz q_minus_one;
+    Mpz::sub(q_minus_one, q_param, Mpz(1ul));
+    Mpz neg_q_minus_one(q_minus_one);
+    neg_q_minus_one.neg();
     Mpz neg_q(q_param);
     neg_q.neg();
     Mpz neg_2q;
     Mpz::mul(neg_2q, neg_q, Mpz(2ul));
-    Mpz q_sq;
+    Mpz q_sq, q_times_q_minus_one;
     Mpz::mul(q_sq, q_param, q_param);
+    Mpz::mul(q_times_q_minus_one, q_param, q_minus_one);
 
     std::vector<std::tuple<size_t, size_t, size_t, size_t, Mpz>> constraints;
     constraints.push_back({1, 1, 0, 0, Mpz(1ul)}); // a1^2
@@ -182,14 +218,14 @@ inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGr
     constraints.push_back({0, 0, 0, 0, Mpz(1ul)}); // s^2
     constraints.push_back({0, 2, 0, 0, neg_2q});   // -2q * s * d
     constraints.push_back({2, 2, 0, 0, q_sq});     // q^2 * d^2
-    constraints.push_back({2, 3, 0, 0, q_sq});     // q^2 * d (via dummy)
-    constraints.push_back({0, 3, 0, 0, neg_q});    // -q * s (via dummy)
+    constraints.push_back({2, 3, 0, 0, q_times_q_minus_one}); // q(q-1) * d (via dummy)
+    constraints.push_back({0, 3, 0, 0, neg_q_minus_one});    // -(q-1) * s (via dummy)
 
     quad2_proof->prove(randgen, quad_x, Xcomm, constraints);
 
     // ---- Step 4: PoLink ----
-    // Link g_1^d (CL) to g_ec^d (EC) — proves same exponent d
-    link_proof->prove(randgen, d_val, Xcomm[2], EC, wec);
+    // Link the first coordinate d of g_1^d g_2^rho to g_ec^d.
+    link_proof->prove(randgen, d_val, rho_val, Xcomm[2], EC, wec);
 }
 
 inline bool eVRF::verify(const ECGroup &EC)

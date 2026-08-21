@@ -98,7 +98,7 @@ void run_experiment(const ExperimentConfig &config, const BICYCL::ECGroup &EC, c
         // ---- Hash values H(x) ----
         std::vector<BICYCL::Mpz> hx(n);
         for (size_t i = 0; i < n; i++)
-            hx[i] = randgen.random_mpz(p);
+            hx[i] = randgen.random_mpz(q);
 
         // ---- Compute VRF output ----
         BICYCL::Mpz ip(0ul);
@@ -192,7 +192,7 @@ void run_batch_experiment(const ExperimentConfig &config, const BICYCL::ECGroup 
         // Different H(x) for each instance
         hx_vec[b].resize(n);
         for (size_t i = 0; i < n; i++)
-            hx_vec[b][i] = randgen.random_mpz(p);
+            hx_vec[b][i] = randgen.random_mpz(q);
 
         // Compute VRF output for this instance
         BICYCL::Mpz ip(0ul);
@@ -269,8 +269,8 @@ int main()
     // Iterating over experiments defined in evrf_params.hpp
     for (const auto &config : experiments)
     {
-        run_experiment(config, EC, Cl, g, quad_gen, randgen);
-        run_batch_experiment(config, EC, Cl, g, quad_gen, randgen, 100);
+        // run_experiment(config, EC, Cl, g, quad_gen, randgen);
+        run_batch_experiment(config, EC, Cl, g, quad_gen, randgen, 1000);
     }
 
     std::cout << "\nAll experiments completed successfully.\n";

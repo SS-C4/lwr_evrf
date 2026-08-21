@@ -149,19 +149,35 @@ TEST_F(ClassGroupFixture, PoLinkProof)
     BICYCL::ECGroup EC(seclevel);
 
     BICYCL::Mpz x = randgen.random_mpz_2exp(256);
+    BICYCL::Mpz z = randgen.random_mpz_2exp(256);
+    BICYCL::QFI g2 = random_primeform();
 
-    BICYCL::QFI wc;
-    Cl.nupow(wc, g, x);
+    BICYCL::QFI g1x, g2z, Xuo;
+    Cl.nupow(g1x, g, x);
+    Cl.nupow(g2z, g2, z);
+    Cl.nucomp(Xuo, g1x, g2z);
 
     BICYCL::ECPoint wec(EC);
     BICYCL::Mpz x_mod = x;
     BICYCL::Mpz::mod(x_mod, x, EC.order());
     EC.scal_mul_gen(wec, BICYCL::BN(x_mod));
 
-    BICYCL::PoLinkProof polink_proof(Cl, g, EC, 1792);
-    polink_proof.prove(randgen, x, wc, EC, wec);
+    BICYCL::PoLinkProof polink_proof(Cl, g, g2, EC, {1792, 1792});
+    polink_proof.prove(randgen, x, z, Xuo, EC, wec);
 
     ASSERT_TRUE(polink_proof.verify(EC)) << "PoLink proof verification failed";
+
+    BICYCL::PoLinkProof second_polink_proof(Cl, g, g2, EC, {1792, 1792});
+    second_polink_proof.prove(randgen, x, z, Xuo, EC, wec);
+    std::vector<BICYCL::PoLinkProof *> polink_batch{&polink_proof, &second_polink_proof};
+    ASSERT_TRUE(BICYCL::PoLinkProof::batch_verify(randgen, polink_batch, EC))
+        << "Batched two-base PoLink verification failed";
+
+    BICYCL::PoLinkProof mismatched_second_coordinate(Cl, g, g2, EC, {1792, 1792});
+    BICYCL::Mpz bad_z = z;
+    BICYCL::Mpz::add(bad_z, bad_z, BICYCL::Mpz(1ul));
+    mismatched_second_coordinate.prove(randgen, x, bad_z, Xuo, EC, wec);
+    ASSERT_FALSE(mismatched_second_coordinate.verify(EC)) << "PoLink accepted an incorrect second coordinate";
 }
 
 // ---- SchnorrEC proof ----
@@ -224,10 +240,11 @@ TEST_F(ClassGroupFixture, eVRFProof)
     // ---- Construct eVRF ----
     BICYCL::eVRF evrf(params, EC, Cl, g, quad_gen, k, max_bitlen);
 
-    // ---- Hash values H(x) ∈ Z_p^n ----
+    // ---- Hash values H(x) ∈ Z_q^n ----
     std::vector<BICYCL::Mpz> hx(n);
     for (size_t i = 0; i < n; i++)
-        hx[i] = randgen.random_mpz(p);
+        hx[i] = randgen.random_mpz(q);
+    hx[0] = p; // Exercise the paper's Z_q domain with a value outside Z_p.
 
     // ---- Compute VRF output: F_k(x) = floor(ord * <H(x), k> / q) mod ord ----
     BICYCL::Mpz ip(0ul);

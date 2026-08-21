@@ -39,6 +39,53 @@ inline Mpz zk_bound(const ClassGroup &C)
     return b;
 }
 
+inline const std::vector<unsigned char> &zkquad2_v2_domain()
+{
+    static const std::vector<unsigned char> domain{'Z', 'K', 'Q', 'u', 'a', 'd', '2', '-', 'v', '2'};
+    return domain;
+}
+
+inline Mpz zkquad2_prime_challenge(const std::vector<QFI> &Acomm, const std::vector<QFI> &Xcomm, const QFI &Y,
+                                    const QFI &Bcomm, const std::vector<size_t> &nt)
+{
+    std::vector<Mpz> shape;
+    shape.reserve(nt.size() + 1);
+    shape.emplace_back(static_cast<unsigned long>(nt.size()));
+    for (size_t arity : nt)
+        shape.emplace_back(static_cast<unsigned long>(arity));
+    const auto &domain = zkquad2_v2_domain();
+    return hash_to_prime(domain, shape, Acomm, Xcomm, Y, Bcomm);
+}
+
+inline Mpz zkquad2_challenge(const Mpz &l)
+{
+    const auto &domain = zkquad2_v2_domain();
+    return hash(domain, l);
+}
+
+inline const std::vector<unsigned char> &polink_v2_domain()
+{
+    static const std::vector<unsigned char> domain{'P', 'o', 'L', 'i', 'n', 'k', '-', 'v', '2'};
+    return domain;
+}
+
+inline Mpz polink_prime_challenge(const QFI &Auo, const ECPoint &Aec, const QFI &Xuo, const ECPoint &wec,
+                                  const ECGroup &EC)
+{
+    ECPointGroupCRefPair Aec_for_hash(Aec, EC);
+    ECPointGroupCRefPair wec_for_hash(wec, EC);
+    const auto &domain = polink_v2_domain();
+    return hash_to_prime(domain, Auo, Aec_for_hash, Xuo, wec_for_hash);
+}
+
+inline Mpz polink_challenge(const Mpz &l, const Mpz &p)
+{
+    const auto &domain = polink_v2_domain();
+    Mpz c = hash(domain, l);
+    Mpz::mod(c, c, p);
+    return c;
+}
+
 // PoE
 inline PoEProof::PoEProof(const ClassGroup &C, const QFI &gen, const size_t max_bitlen)
     : C(C), gen(gen), max_bitlen(max_bitlen)
@@ -770,8 +817,8 @@ inline void ZKQuad2Proof::prove(RandGen &randgen, const std::vector<std::vector<
     }
 
     // Step 2: Fiat-Shamir challenge
-    Mpz l = hash_to_prime(Acomm, Xcomm, Y, Bcomm);
-    Mpz c = hash(l);
+    Mpz l = zkquad2_prime_challenge(Acomm, Xcomm, Y, Bcomm, nt);
+    Mpz c = zkquad2_challenge(l);
 
     // Step 3: For each t, j: s_{t,j} = k_{t,j} + c*x_{t,j}, write as q_{t,j}*l + r_{t,j}
     std::vector<std::vector<Mpz>> qs(m);
@@ -825,8 +872,8 @@ inline bool ZKQuad2Proof::verify()
 {
     size_t N = gen.size() - 1;
 
-    Mpz l = hash_to_prime(Acomm, Xcomm, Y, Bcomm);
-    Mpz c = hash(l);
+    Mpz l = zkquad2_prime_challenge(Acomm, Xcomm, Y, Bcomm, nt);
+    Mpz c = zkquad2_challenge(l);
 
     std::vector<std::tuple<size_t, size_t>> flat_idx;
     for (size_t t = 0; t < m; ++t)
@@ -952,6 +999,12 @@ inline bool ZKQuad2Proof::batch_verify(RandGen &randgen, std::vector<ZKQuad2Proo
     const auto &t1 = proofs[0]->tab1;
     const auto &t2 = proofs[0]->tab2;
 
+    for (size_t i = 1; i < N; ++i)
+    {
+        if (!(proofs[i]->g1 == g1) || !(proofs[i]->g2 == g2))
+            throw std::invalid_argument("PoLinkProof::batch_verify: proofs must share both GUO bases");
+    }
+
     // Sample random challenges (statistical security)
     Mpz bound(1ul);
     Mpz::mulby2k(bound, bound, STAT_SEC_BITS);
@@ -963,8 +1016,9 @@ inline bool ZKQuad2Proof::batch_verify(RandGen &randgen, std::vector<ZKQuad2Proo
     std::vector<Mpz> l_vec(N_proofs), c_vec(N_proofs);
     for (size_t i = 0; i < N_proofs; ++i)
     {
-        l_vec[i] = hash_to_prime(proofs[i]->Acomm, proofs[i]->Xcomm, proofs[i]->Y, proofs[i]->Bcomm);
-        c_vec[i] = hash(l_vec[i]);
+        l_vec[i] = zkquad2_prime_challenge(proofs[i]->Acomm, proofs[i]->Xcomm, proofs[i]->Y,
+                                            proofs[i]->Bcomm, proofs[i]->nt);
+        c_vec[i] = zkquad2_challenge(l_vec[i]);
     }
 
     // ---- Per-commitment checks ----
@@ -1099,104 +1153,119 @@ inline bool ZKQuad2Proof::batch_verify(RandGen &randgen, std::vector<ZKQuad2Proo
 }
 
 // PoLink
-inline PoLinkProof::PoLinkProof(const ClassGroup &C, const QFI &g, const ECGroup &EC, const size_t max_bitlen,
-                                QFI *precomp_tab1, QFI *precomp_tab2)
-    : C(C), gc(g), wec(EC), Aec(EC), max_bitlen(max_bitlen)
+inline PoLinkProof::PoLinkProof(const ClassGroup &C, const QFI &g1, const QFI &g2, const ECGroup &EC,
+                                const std::vector<size_t> &max_bitlen, const std::vector<QFI *> &precomp_tab1,
+                                const std::vector<QFI *> &precomp_tab2)
+    : C(C), g1(g1), g2(g2), wec(EC), Aec(EC), max_bitlen(max_bitlen)
 {
     this->C.class_number_bound();
+    if (max_bitlen.size() != 2)
+        throw std::invalid_argument("PoLinkProof: max_bitlen must contain one entry per GUO base");
 
-    // Precompute for nupow
     size_t tab_size = 1ULL << BICYCL::TABLE_W;
-    if (precomp_tab1 != nullptr && precomp_tab2 != nullptr)
+    this->tab1.resize(2);
+    this->tab2.resize(2);
+    const std::vector<QFI> bases{g1, g2};
+    for (size_t i = 0; i < 2; ++i)
     {
-        this->tab1 = precomp_tab1;
-        this->tab2 = precomp_tab2;
-    }
-    else
-    {
-        this->tab1 = new BICYCL::QFI[tab_size];
-        this->tab2 = new BICYCL::QFI[tab_size];
-        BICYCL::nupow_precomp(this->C, this->tab1, this->tab2, g, max_bitlen);
+        if (i < precomp_tab1.size() && i < precomp_tab2.size() && precomp_tab1[i] != nullptr &&
+            precomp_tab2[i] != nullptr)
+        {
+            this->tab1[i] = precomp_tab1[i];
+            this->tab2[i] = precomp_tab2[i];
+        }
+        else
+        {
+            this->tab1[i] = new BICYCL::QFI[tab_size];
+            this->tab2[i] = new BICYCL::QFI[tab_size];
+            BICYCL::nupow_precomp(this->C, this->tab1[i], this->tab2[i], bases[i], max_bitlen[i]);
+        }
     }
 }
 
-inline void PoLinkProof::prove(RandGen &randgen, const Mpz &x, const QFI &wc, const ECGroup &EC, const ECPoint &wec)
+inline void PoLinkProof::prove(RandGen &randgen, const Mpz &x, const Mpz &z, const QFI &Xuo, const ECGroup &EC,
+                               const ECPoint &wec)
 {
     this->x = x;
-    this->wc = wc;
+    this->z = z;
+    this->Xuo = Xuo;
     this->wec = wec;
 
-    this->k = randgen.random_mpz(zk_bound(C));
-    BICYCL::nupow_fast(C, Ac, gc, k, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
-    EC.scal_mul_gen(Aec, BN(k));
+    Mpz bound = zk_bound(C);
+    k1 = randgen.random_mpz(bound);
+    k2 = randgen.random_mpz(bound);
 
-    ECPointGroupCRefPair wec_for_hash(wec, EC);
-    ECPointGroupCRefPair Aec_for_hash(Aec, EC);
-    Mpz l = hash_to_prime(Ac, Aec_for_hash, wc, wec_for_hash);
-    Mpz::mul(l, l, EC.order());
-    Mpz c = hash(l);
+    QFI g1k1, g2k2;
+    nupow_fast(C, g1k1, g1, k1, max_bitlen[0], TABLE_W, tab1[0], tab2[0]);
+    nupow_fast(C, g2k2, g2, k2, max_bitlen[1], TABLE_W, tab1[1], tab2[1]);
+    C.nucomp(Auo, g1k1, g2k2);
 
-    Mpz q, r_val;
-    Mpz s = k;
-    Mpz::addmul(s, x, c);
+    Mpz k1_mod_p;
+    Mpz::mod(k1_mod_p, k1, EC.order());
+    EC.scal_mul_gen(Aec, BN(k1_mod_p));
 
-    Mpz::fdiv_qr(q, r_val, s, l);
-    BICYCL::nupow_fast(C, Qc, gc, q, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
-    this->r = r_val;
+    Mpz l = polink_prime_challenge(Auo, Aec, Xuo, wec, EC);
+    Mpz c = polink_challenge(l, EC.order());
+
+    Mpz s1 = k1;
+    Mpz::addmul(s1, x, c);
+    Mpz s2 = k2;
+    Mpz::addmul(s2, z, c);
+
+    Mpz p_l;
+    Mpz::mul(p_l, EC.order(), l);
+    Mpz u1, u2;
+    Mpz::fdiv_qr(u1, r1, s1, p_l);
+    Mpz::fdiv_qr(u2, r2, s2, l);
+
+    Mpz p_u1;
+    Mpz::mul(p_u1, EC.order(), u1);
+    QFI g1pu1, g2u2;
+    nupow_fast(C, g1pu1, g1, p_u1, max_bitlen[0], TABLE_W, tab1[0], tab2[0]);
+    nupow_fast(C, g2u2, g2, u2, max_bitlen[1], TABLE_W, tab1[1], tab2[1]);
+    C.nucomp(Quo, g1pu1, g2u2);
 }
 
 inline bool PoLinkProof::verify(const ECGroup &EC)
 {
-    ECPointGroupCRefPair wec_for_hash(wec, EC);
-    ECPointGroupCRefPair Aec_for_hash(Aec, EC);
-    Mpz l = hash_to_prime(Ac, Aec_for_hash, wc, wec_for_hash);
-    Mpz::mul(l, l, EC.order());
-    Mpz c = hash(l);
+    Mpz l = polink_prime_challenge(Auo, Aec, Xuo, wec, EC);
+    Mpz c = polink_challenge(l, EC.order());
 
-    // CL check: parallelize wc^c, Qc^l, gc^r
-    // EC check: run sequentially (thread unsafe shared OpenSSL context and very cheap)
-    QFI lhs_wc, Qql, gr;
-    Mpz rmodq = r;
-    Mpz::mod(rmodq, r, EC.order());
-    ECPoint lhs_ec(EC), rhs_ec(EC);
-
+    QFI Xc, Ql, g1r1, g2r2;
 #pragma omp parallel sections if (VERIFIER_PARALLEL && !omp_in_parallel())
     {
 #pragma omp section
-        { C.nupow(lhs_wc, wc, c); }
+        { C.nupow(Xc, Xuo, c); }
 #pragma omp section
-        { C.nupow(Qql, Qc, l); }
+        { C.nupow(Ql, Quo, l); }
 #pragma omp section
-        { nupow_fast(C, gr, gc, r, max_bitlen, BICYCL::TABLE_W, tab1, tab2, true); }
+        { nupow_fast(C, g1r1, g1, r1, max_bitlen[0], TABLE_W, tab1[0], tab2[0], true); }
+#pragma omp section
+        { nupow_fast(C, g2r2, g2, r2, max_bitlen[1], TABLE_W, tab1[1], tab2[1], true); }
     }
 
-    EC.scal_mul_gen(lhs_ec, BN(rmodq));
+    QFI lhs, rhs;
+    C.nucomp(lhs, Auo, Xc);
+    C.nucomp(rhs, Ql, g1r1);
+    C.nucomp(rhs, rhs, g2r2);
+
+    Mpz r1_mod_p;
+    Mpz::mod(r1_mod_p, r1, EC.order());
+    ECPoint lhs_ec(EC), rhs_ec(EC);
+    EC.scal_mul_gen(lhs_ec, BN(r1_mod_p));
     EC.scal_mul(rhs_ec, BN(c), wec);
     EC.ec_add(rhs_ec, rhs_ec, Aec);
 
-    QFI lhs;
-    C.nucomp(lhs, lhs_wc, Ac);
-
-    QFI rhs;
-    C.nucomp(rhs, Qql, gr);
-
-    bool cl_ok = (lhs == rhs);
+    bool guo_ok = (lhs == rhs);
     bool ec_ok = EC.ec_point_eq(lhs_ec, rhs_ec);
-    if (!cl_ok)
-        std::cout << "PoLink verify failed at CL check" << std::endl;
+    if (!guo_ok)
+        std::cout << "PoLink verify failed at GUO check" << std::endl;
     if (!ec_ok)
         std::cout << "PoLink verify failed at EC check" << std::endl;
-
-    return cl_ok && ec_ok;
+    return guo_ok && ec_ok;
 }
 
-// PoLink batch verify: reduce N CL checks to one combined check via 80-bit RLC.
-// All proofs must share the same CL generator gc and precomputed tables.
-//
-// CL batch check:
-//   ∏_i [A_{c,i} · w_{c,i}^{c_i} · (Q_{c,i}^{l_i})^{-1}]^{α_i} == g_c^{∑_i α_i · r_i}
-//
-// EC checks: per-instance (cheap relative to CL).
+// PoLink batch verification aggregates only the GUO equation. EC checks remain per proof.
 inline bool PoLinkProof::batch_verify(RandGen &randgen, std::vector<PoLinkProof *> &proofs, const ECGroup &EC)
 {
     if (proofs.empty())
@@ -1204,101 +1273,74 @@ inline bool PoLinkProof::batch_verify(RandGen &randgen, std::vector<PoLinkProof 
 
     size_t N = proofs.size();
     const ClassGroup &C = proofs[0]->C;
-    const QFI &gc = proofs[0]->gc;
-    size_t mbl = proofs[0]->max_bitlen;
-    QFI *t1 = proofs[0]->tab1;
-    QFI *t2 = proofs[0]->tab2;
+    const QFI &g1 = proofs[0]->g1;
+    const QFI &g2 = proofs[0]->g2;
+    const auto &mbl = proofs[0]->max_bitlen;
+    const auto &t1 = proofs[0]->tab1;
+    const auto &t2 = proofs[0]->tab2;
 
-    // Sample random challenges (statistical security)
     Mpz bound(1ul);
     Mpz::mulby2k(bound, bound, STAT_SEC_BITS);
     std::vector<Mpz> alpha(N);
     for (size_t i = 0; i < N; ++i)
         alpha[i] = randgen.random_mpz(bound);
 
-    // Per-instance: compute l_i, c_i
     std::vector<Mpz> l_vec(N), c_vec(N);
     for (size_t i = 0; i < N; ++i)
     {
-        ECPointGroupCRefPair wec_for_hash(proofs[i]->wec, EC);
-        ECPointGroupCRefPair Aec_for_hash(proofs[i]->Aec, EC);
-        l_vec[i] = hash_to_prime(proofs[i]->Ac, Aec_for_hash, proofs[i]->wc, wec_for_hash);
-        Mpz::mul(l_vec[i], l_vec[i], EC.order());
-        c_vec[i] = hash(l_vec[i]);
+        l_vec[i] = polink_prime_challenge(proofs[i]->Auo, proofs[i]->Aec, proofs[i]->Xuo, proofs[i]->wec, EC);
+        c_vec[i] = polink_challenge(l_vec[i], EC.order());
     }
 
-    // ---- CL batch check ----
-    QFI lhs_cl = C.one();
-    Mpz combined_r(0ul);
-
-    // Phase 1: Parallel per-instance CL residual computation
-    std::vector<QFI> cl_terms(N);
-
+    QFI lhs_guo = C.one();
+    Mpz combined_r1(0ul), combined_r2(0ul);
+    std::vector<QFI> residual_terms(N);
 #pragma omp parallel for if (VERIFIER_PARALLEL && !omp_in_parallel())
     for (size_t i = 0; i < N; ++i)
     {
-        // w_{c,i}^{c_i}
-        QFI wc_c;
-        C.nupow(wc_c, proofs[i]->wc, c_vec[i]);
-
-        // Q_{c,i}^{l_i}
-        QFI Ql;
-        C.nupow(Ql, proofs[i]->Qc, l_vec[i]);
-
-        // residual = A_{c,i} · w_{c,i}^{c_i} · (Q_{c,i}^{l_i})^{-1}
-        QFI residual;
-        C.nucomp(residual, proofs[i]->Ac, wc_c);
+        QFI Xc, Ql, residual;
+        C.nupow(Xc, proofs[i]->Xuo, c_vec[i]);
+        C.nupow(Ql, proofs[i]->Quo, l_vec[i]);
+        C.nucomp(residual, proofs[i]->Auo, Xc);
         QFI Ql_neg(Ql);
         Ql_neg.neg();
         C.nucomp(residual, residual, Ql_neg);
-
-        // Raise to α_i (80-bit, cheap)
-        C.nupow(cl_terms[i], residual, alpha[i]);
+        C.nupow(residual_terms[i], residual, alpha[i]);
     }
-
-    // Phase 2: Sequential accumulation
-    for (size_t i = 0; i < N; ++i)
-    {
-        C.nucomp(lhs_cl, lhs_cl, cl_terms[i]);
-        Mpz::addmul(combined_r, alpha[i], proofs[i]->r);
-    }
-
-    QFI rhs_cl;
-    nupow_fast(C, rhs_cl, gc, combined_r, mbl, TABLE_W, t1, t2, true);
-
-    bool cl_ok = (lhs_cl == rhs_cl);
-    if (!cl_ok)
-        std::cout << "PoLink batch verify failed at CL check" << std::endl;
-
-    // ---- EC checks (per-instance, cheap — sequential) ----
-    std::vector<bool> ec_results(N, true);
 
     for (size_t i = 0; i < N; ++i)
     {
-        ECPoint lhs_ec(EC), rhs_ec(EC);
-        Mpz rmodq = proofs[i]->r;
-        Mpz::mod(rmodq, proofs[i]->r, EC.order());
-        EC.scal_mul_gen(lhs_ec, BN(rmodq));
-        EC.scal_mul(rhs_ec, BN(c_vec[i]), proofs[i]->wec);
-        EC.ec_add(rhs_ec, rhs_ec, proofs[i]->Aec);
-
-        if (!EC.ec_point_eq(lhs_ec, rhs_ec))
-        {
-            ec_results[i] = false;
-        }
+        C.nucomp(lhs_guo, lhs_guo, residual_terms[i]);
+        Mpz::addmul(combined_r1, alpha[i], proofs[i]->r1);
+        Mpz::addmul(combined_r2, alpha[i], proofs[i]->r2);
     }
+
+    QFI g1_combined, g2_combined, rhs_guo;
+    nupow_fast(C, g1_combined, g1, combined_r1, mbl[0], TABLE_W, t1[0], t2[0], true);
+    nupow_fast(C, g2_combined, g2, combined_r2, mbl[1], TABLE_W, t1[1], t2[1], true);
+    C.nucomp(rhs_guo, g1_combined, g2_combined);
+
+    bool guo_ok = (lhs_guo == rhs_guo);
+    if (!guo_ok)
+        std::cout << "PoLink batch verify failed at GUO check" << std::endl;
 
     bool ec_ok = true;
     for (size_t i = 0; i < N; ++i)
     {
-        if (!ec_results[i])
+        Mpz r1_mod_p;
+        Mpz::mod(r1_mod_p, proofs[i]->r1, EC.order());
+        ECPoint lhs_ec(EC), rhs_ec(EC);
+        EC.scal_mul_gen(lhs_ec, BN(r1_mod_p));
+        EC.scal_mul(rhs_ec, BN(c_vec[i]), proofs[i]->wec);
+        EC.ec_add(rhs_ec, rhs_ec, proofs[i]->Aec);
+        if (!EC.ec_point_eq(lhs_ec, rhs_ec))
         {
             std::cout << "PoLink batch verify failed at EC check for instance " << i << std::endl;
             ec_ok = false;
         }
     }
 
-    return cl_ok && ec_ok;
+    return guo_ok && ec_ok;
 }
 
 // SchnorrEC

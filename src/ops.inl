@@ -3,8 +3,8 @@
 
 namespace BICYCL
 {
-inline size_t TABLE_W = 10;
-inline size_t STAT_SEC_BITS = 80; // statistical security parameter for RLC checks
+inline size_t TABLE_W = 12;
+inline size_t STAT_SEC_BITS = 80;     // statistical security parameter for RLC checks
 inline bool VERIFIER_PARALLEL = true; // global flag: enable/disable verifier parallelism
 
 // Two table precomputation for NUPOW
@@ -186,7 +186,8 @@ inline void msm_pipp(const ClassGroup &C, QFI &res, const size_t len, const QFI 
     res = tmp1;
 }
 
-inline void nupow_parallel(const ClassGroup &C, QFI &res, const std::vector<QFI> &bases, const std::vector<Mpz> &exponents, unsigned int w)
+inline void nupow_parallel(const ClassGroup &C, QFI &res, const std::vector<QFI> &bases,
+                           const std::vector<Mpz> &exponents, unsigned int w)
 {
     size_t len = bases.size();
     if (len == 0)

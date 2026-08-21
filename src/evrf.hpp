@@ -16,7 +16,7 @@ namespace BICYCL
 struct eVRFParams
 {
     size_t n;          // Vector dimension
-    Mpz p;             // Hash output modulus (H(x) values in Z_p)
+    Mpz p;             // EC group order / LWR output modulus
     Mpz q;             // Key modulus / rounding modulus (k in Z_q, q multiple of p)
     size_t stat_sec_bits; // Statistical security parameter for RLC checks
 
@@ -28,15 +28,15 @@ struct eVRFParams
 
 // eVRF: proves Y_ec = g_ec^{F_k(x)} where
 //   F_k(x) = floor(ord * <H(x), k> / q) mod ord
-//   ord = EC group order, H(x) hash to Z_p^n, k in Z_q^n
+//   ord = EC group order, H(x) hash to Z_q^n, k in Z_q^n
 //
 // Protocol:
 //   1. PoHP (PoEVec): prove C = g_1^{ord * <H(x), k>}
-//   2. Four-square decomposition: a_1^2+a_2^2+a_3^2+a_4^2 = r*(q-r)
+//   2. Four-square decomposition: a_1^2+a_2^2+a_3^2+a_4^2 = r*(q-1-r)
 //      where r = (ord * <H(x), k>) mod q
 //   3. ZKQuad2: prove the quadratic relation over commitments
-//      X_0 = C, X_1 = prod g_j^{a_j}, X_2 = g_1^d, X_3 = g_1^1 (dummy)
-//   4. PoLink: link X_2 = g_1^d to Y_ec = g_ec^d
+//      X_0 = C, X_1 = prod g_j^{a_j}, X_2 = g_1^d g_2^rho, X_3 = g_1^1 (dummy)
+//   4. PoLink: link the first coordinate d of X_2 to Y_ec = g_ec^d
 class eVRF
 {
   protected:
@@ -51,6 +51,7 @@ class eVRF
 
     // Precomputed tables for all generators (gc and quad_gen)
     size_t gc_max_bitlen;
+    std::vector<size_t> quad_max_bitlen;
     std::vector<QFI *> quad_tab1;
     std::vector<QFI *> quad_tab2;
     bool owns_tables_; // whether this instance owns (and should free) the tables
@@ -59,6 +60,7 @@ class eVRF
     Mpz ip_scaled;            // ord * <H(x), k>
     Mpz d_val;                // floor(ip_scaled / q)
     Mpz r_val;                // ip_scaled mod q
+    Mpz rho_val;              // statistical-ZK mask for the quotient commitment
     std::vector<Mpz> four_sq; // [a_1, a_2, a_3, a_4]
 
     // Commitments

@@ -146,29 +146,31 @@ class ZKQuad2Proof
     static bool batch_verify(RandGen &randgen, std::vector<ZKQuad2Proof *> &proofs);
 };
 
-// wc = gc^x and wec = gec^(x mod ord) for CL and EC and proof is ZK
-// PoLink
+// X_uo = g_1^x * g_2^z and X_ec = g_ec^(x mod ord) for GUO and EC; proof is ZK.
+// PoLink links the first coordinate of a two-base unknown-order commitment.
 class PoLinkProof
 {
   protected:
     ClassGroup C;
-    QFI gc;
+    QFI g1, g2;
 
-    Mpz x, k, r;
-    QFI wc, Ac, Qc;
+    Mpz x, z, k1, k2, r1, r2;
+    QFI Xuo, Auo, Quo;
     ECPoint wec, Aec;
 
-    QFI *tab1, *tab2;  // for nupow with precomputation
-    size_t max_bitlen; // for nupow with precomputation
+    std::vector<QFI *> tab1, tab2;  // g_1, g_2 precomputation tables
+    std::vector<size_t> max_bitlen; // per base
 
   public:
-    PoLinkProof(const ClassGroup &C, const QFI &gc, const ECGroup &EC, const size_t max_bitlen,
-                QFI *precomp_tab1 = nullptr, QFI *precomp_tab2 = nullptr);
-    void prove(RandGen &randgen, const Mpz &x, const QFI &wc, const ECGroup &EC, const ECPoint &wec);
+    PoLinkProof(const ClassGroup &C, const QFI &g1, const QFI &g2, const ECGroup &EC,
+                const std::vector<size_t> &max_bitlen, const std::vector<QFI *> &precomp_tab1 = {},
+                const std::vector<QFI *> &precomp_tab2 = {});
+    void prove(RandGen &randgen, const Mpz &x, const Mpz &z, const QFI &Xuo, const ECGroup &EC,
+               const ECPoint &wec);
     bool verify(const ECGroup &EC);
 
-    // Batch verify: given multiple PoLinkProof instances with the same CL generator,
-    // reduce N CL checks to one combined check via 80-bit random linear combination.
+    // Batch verify: given multiple PoLinkProof instances with the same two GUO bases,
+    // reduce N GUO checks to one combined check via 80-bit random linear combination.
     // EC checks remain per-instance (cheap).
     static bool batch_verify(RandGen &randgen, std::vector<PoLinkProof *> &proofs, const ECGroup &EC);
 };

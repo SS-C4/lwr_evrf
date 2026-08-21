@@ -127,11 +127,10 @@ static void BM_ZKQuad2Prove(benchmark::State &state)
     auto &Cl = get_group();
     auto &randgen = get_randgen();
 
-    size_t m_val = state.range(0);
-    size_t max_n = state.range(1);
-
-    std::vector<size_t> nt(m_val, max_n);
-    size_t N = max_n;
+    // The eVRF's blinded quotient statement has arities (1, 4, 2, 1).
+    std::vector<size_t> nt = {1, 4, 2, 1};
+    size_t m_val = nt.size();
+    size_t N = 4;
 
     std::vector<BICYCL::QFI> gen(N + 1);
     for (size_t i = 0; i <= N; i++)
@@ -151,8 +150,6 @@ static void BM_ZKQuad2Prove(benchmark::State &state)
         for (size_t j = 0; j < nt[t]; j++)
             x[t][j] = randgen.random_mpz_2exp(400);
     }
-    x[1][0] = BICYCL::Mpz(0ul);
-
     std::vector<BICYCL::QFI> Xcomm(m_val);
     for (size_t t = 0; t < m_val; t++)
     {
@@ -165,15 +162,20 @@ static void BM_ZKQuad2Prove(benchmark::State &state)
         }
     }
 
+    // No coefficients mention the blinded quotient's second coordinate. The
+    // actual sparse LWR form changes only scalar arithmetic, not group costs.
     std::vector<std::tuple<size_t, size_t, size_t, size_t, BICYCL::Mpz>> constraints;
-    constraints.push_back(std::make_tuple(0, 1, 0, 0, BICYCL::Mpz(1ul)));
+
+    state.counters["guo_msm_4"] = 2;
+    state.counters["guo_msm_2"] = 2;
+    state.counters["guo_sm"] = 7;
 
     for (auto _ : state)
     {
         zkquad2_proof.prove(randgen, x, Xcomm, constraints);
     }
 }
-BENCHMARK(BM_ZKQuad2Prove)->Args({2, 3});
+BENCHMARK(BM_ZKQuad2Prove);
 
 // ---- PoLink proof ----
 
@@ -187,19 +189,26 @@ static void BM_PoLinkProve(benchmark::State &state)
     BICYCL::ECGroup EC(seclevel);
 
     BICYCL::Mpz x = randgen.random_mpz_2exp(400);
-    BICYCL::QFI wc;
-    Cl.nupow(wc, g, x);
+    BICYCL::Mpz z = randgen.random_mpz_2exp(400);
+    BICYCL::QFI g2 = random_primeform();
+    BICYCL::QFI g1x, g2z, Xuo;
+    Cl.nupow(g1x, g, x);
+    Cl.nupow(g2z, g2, z);
+    Cl.nucomp(Xuo, g1x, g2z);
 
     BICYCL::ECPoint wec(EC);
     BICYCL::Mpz x_mod = x;
     BICYCL::Mpz::mod(x_mod, x, EC.order());
     EC.scal_mul_gen(wec, BICYCL::BN(x_mod));
 
-    BICYCL::PoLinkProof polink_proof(Cl, g, EC, 1792);
+    BICYCL::PoLinkProof polink_proof(Cl, g, g2, EC, {1792, 1792});
+
+    state.counters["guo_msm_2"] = 2;
+    state.counters["ec_sm"] = 1;
 
     for (auto _ : state)
     {
-        polink_proof.prove(randgen, x, wc, EC, wec);
+        polink_proof.prove(randgen, x, z, Xuo, EC, wec);
     }
 }
 BENCHMARK(BM_PoLinkProve);

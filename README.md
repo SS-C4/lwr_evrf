@@ -84,8 +84,8 @@ where the evaluation function relies on Learning With Rounding (LWR):
 $$F_k(x) = \lfloor (\text{ord} \cdot \langle H(x), k \rangle) / q \rfloor \bmod \text{ord}$$
 
 - $\text{ord}$ is the order of the Elliptic Curve group $\mathbb{G}_{ec}$ ($\approx 2^{256}$ bits).
-- $H(x)$ hashes the input to a vector in $\mathbb{Z}_{\text{ord}}^n$.
-- $k \in \mathbb{G}_q^n$ is the secret key vector ($q \approx 2^{350}$ bits, where $q$ is a multiple of $\text{ord}$).
+- $H(x)$ hashes the input to a vector in $\mathbb{Z}_q^n$.
+- $k \in \mathbb{Z}_q^n$ is the secret key vector ($q \approx 2^{350}$ bits, where $q$ is a multiple of $\text{ord}$).
 
 To prove this statement in Zero-Knowledge without revealing $k$, the protocol executes in $4$ phases over an Unknown-Order Class Group ($CL$):
 
@@ -93,15 +93,15 @@ To prove this statement in Zero-Knowledge without revealing $k$, the protocol ex
    The prover binds the inner product $s = \text{ord} \cdot \langle H(x), k \rangle$ into a class group commitment $C = g_1^s$. A `PoEVec` proof guarantees $C$ was formed correctly using the secret $k$ vector.
 
 2. **Four-Square Range Proof Decomposition**
-   To compute the VRF output $d = \lfloor s/q \rfloor$, the prover isolates the remainder $r = s \bmod q$. To prove $r \in [0, q-1]$ strictly in Zero-Knowledge without bit-decomposition circuits, the prover invokes the native `go-lfs` multi-precision library to securely decompose $r(q-r)$ into four integers representing perfect squares:
-   $$a_1^2 + a_2^2 + a_3^2 + a_4^2 = r(q-r)$$
+   To compute the VRF output $d = \lfloor s/q \rfloor$, the prover isolates the remainder $r = s \bmod q$. To prove $r \in [0, q-1]$ strictly in Zero-Knowledge without bit-decomposition circuits, the prover invokes the native `go-lfs` multi-precision library to securely decompose $r(q-1-r)$ into four integers representing perfect squares:
+   $$a_1^2 + a_2^2 + a_3^2 + a_4^2 = r(q-1-r)$$
 
 3. **ZKQuad2 (Quadratic Relations)**
-   The prover binds $d$, $s$, and the squares $(a_1, a_2, a_3, a_4)$ into orthogonal commitments and evaluates a monolithic zero-knowledge quadratic relation asserting the rounding boundaries. Linear coefficients are managed unconditionally using a fixed $g_1^1$ dummy commitment:
-   $$a_1^2 + a_2^2 + a_3^2 + a_4^2 + s^2 - 2q \cdot s \cdot d + q^2 \cdot d^2 + q^2 \cdot d - q \cdot s = 0$$
+   The prover binds $s$, the squares $(a_1, a_2, a_3, a_4)$, and the blinded quotient pair $(d,\rho)$ into commitments with arities $(1,4,2,1)$. The rounding relation leaves every coefficient involving $\rho$ at zero; linear terms use a fixed $g_1^1$ dummy commitment:
+   $$a_1^2 + a_2^2 + a_3^2 + a_4^2 + s^2 - 2q \cdot s \cdot d + q^2 \cdot d^2 + q(q-1) \cdot d - (q-1) \cdot s = 0$$
 
 4. **PoLink (Cross-Group Proof of Equivalence)**
-   Finally, the prover executes a Fiat-Shamir equivalent `PoLink` bridging the Class Group commitment $X_2 = g_1^d$ and the Elliptic Curve output $w_{EC} = g_{EC}^d$, mathematically guaranteeing the exponents are identical and the protocol output is valid.
+   Finally, the prover executes a Fiat-Shamir equivalent `PoLink` bridging the first coordinate of the blinded Class Group commitment $X_2 = g_1^d g_2^\rho$ and the Elliptic Curve output $w_{EC} = g_{EC}^{d \bmod p}$, mathematically guaranteeing the linked exponent and the protocol output are valid.
 
 
 ## Project Structure
@@ -136,5 +136,5 @@ To prove this statement in Zero-Knowledge without revealing $k$, the protocol ex
 | **ZKPoKRep** | ZK proof of knowledge of $x$ such that $w = g^x$ |
 | **ZKQuad** | ZK proof that $w = \prod_i g_i^{x_i}$ and $\sum_{i,j} a_{ij} x_i x_j = 0$ |
 | **ZKQuad2** | ZK proof over $m$ commitments $X_t = \prod_j g_j^{x_{t,j}}$ with cross-commitment quadratic constraints $\sum a^{t,t'}_{j,j'} x_{t,j} x_{t',j'} = 0$ |
-| **PoLink** | Proves $w_{\text{CL}} = g_{\text{CL}}^x$ and $w_{\text{EC}} = g_{\text{EC}}^{x \bmod \text{ord}}$ for the same $x$ |
+| **PoLink** | Proves $X_{\text{uo}} = g_1^x g_2^z$ and $X_{\text{EC}} = g_{\text{EC}}^{x \bmod p}$, linking the first commitment coordinate |
 | **SchnorrEC** | Schnorr proof of knowledge of $x$ such that $w = g^x$ on an elliptic curve |
