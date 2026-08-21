@@ -219,37 +219,59 @@ inline PoEVecProof::PoEVecProof(const ClassGroup &C, const QFI &gen, const std::
 
 inline void PoEVecProof::prove(const std::vector<Mpz> &x, const QFI &u, const QFI &w)
 {
+    if (x.size() != k.size())
+        throw std::invalid_argument("PoEVecProof::prove: exponent vector has the wrong dimension");
+
+    Mpz sum_kx(0ul);
+    for (size_t i = 0; i < x.size(); ++i)
+        Mpz::addmul(sum_kx, k[i], x[i]);
+
+    prove(x, u, w, sum_kx);
+}
+
+inline void PoEVecProof::prove(const std::vector<Mpz> &x, const QFI &u, const QFI &w, const Mpz &sum_kx)
+{
+    if (x.size() != k.size())
+        throw std::invalid_argument("PoEVecProof::prove: exponent vector has the wrong dimension");
+
     this->x = x;
     this->u = u;
     this->w = w;
 
     Mpz l = hash_to_prime(x, u, w);
 
-    // Compute sum_i k_i * q_i for the single-exponentiation optimization
-    Mpz sum_kq(0ul);
+    // For x_i = q_i*l + r_i,
+    //   sum_i k_i*q_i = (sum_i k_i*x_i - sum_i k_i*r_i) / l.
+    Mpz sum_kr(0ul);
+    std::vector<Mpz> exponents;
+    const bool needs_delegation_hint = setup && setup->r_delegation != BICYCL::Mpz(0ul);
+    if (needs_delegation_hint)
+        exponents.reserve(setup->gen_list.size());
+
     for (size_t i = 0; i < x.size(); ++i)
     {
-        Mpz q_i, r_i;
-        Mpz::fdiv_qr(q_i, r_i, x[i], l);
-        Mpz::addmul(sum_kq, k[i], q_i);
+        Mpz r_i;
+        Mpz::mod(r_i, x[i], l);
+        Mpz::addmul(sum_kr, k[i], r_i);
+        if (needs_delegation_hint)
+            exponents.push_back(r_i);
     }
+
+    Mpz quotient_numerator;
+    Mpz::sub(quotient_numerator, sum_kx, sum_kr);
+    Mpz sum_kq, division_remainder;
+    Mpz::fdiv_qr(sum_kq, division_remainder, quotient_numerator, l);
+    if (!division_remainder.is_zero())
+        throw std::invalid_argument("PoEVecProof::prove: supplied exponent sum is inconsistent with x and k");
 
     // Q = g^{sum_i k_i * q_i}
     BICYCL::nupow_fast(C, Q, gen, sum_kq, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
 
-    if (setup && setup->r_delegation != BICYCL::Mpz(0ul))
+    if (needs_delegation_hint)
     {
         size_t padded_size = setup->gen_list.size();
-        std::vector<Mpz> exponents;
-        exponents.reserve(padded_size);
-        for (size_t i = 0; i < x.size(); ++i)
-        {
-            Mpz r_i;
-            Mpz::mod(r_i, x[i], l);
-            exponents.push_back(r_i);
-        }
         exponents.resize(padded_size, BICYCL::Mpz(0ul));
-        
+
         std::vector<Mpz> k_padded = k;
         k_padded.resize(padded_size, BICYCL::Mpz(0ul));
 
@@ -785,25 +807,41 @@ inline void ZKQuad2Proof::prove(RandGen &randgen, const std::vector<std::vector<
 
     std::vector<QFI> A_tmps(flat_idx.size());
 
-#pragma omp parallel
+    const bool use_parallel = !omp_in_parallel() && omp_get_max_threads() > 1;
+    if (use_parallel)
     {
+#pragma omp parallel
+        {
 #pragma omp for nowait
+            for (size_t i = 0; i < flat_idx.size(); ++i)
+            {
+                size_t t = std::get<0>(flat_idx[i]);
+                size_t j = std::get<1>(flat_idx[i]);
+                BICYCL::nupow_fast(C, A_tmps[i], gen[j], k[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j],
+                                   tab2[j]);
+            }
+
+#pragma omp single nowait
+            {
+                BICYCL::nupow_fast(C, Y, gen[N], x_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
+            }
+
+#pragma omp single
+            {
+                BICYCL::nupow_fast(C, Bcomm, gen[N], k_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
+            }
+        }
+    }
+    else
+    {
         for (size_t i = 0; i < flat_idx.size(); ++i)
         {
             size_t t = std::get<0>(flat_idx[i]);
             size_t j = std::get<1>(flat_idx[i]);
             BICYCL::nupow_fast(C, A_tmps[i], gen[j], k[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j]);
         }
-
-#pragma omp single nowait
-        {
-            BICYCL::nupow_fast(C, Y, gen[N], x_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
-        }
-
-#pragma omp single
-        {
-            BICYCL::nupow_fast(C, Bcomm, gen[N], k_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
-        }
+        BICYCL::nupow_fast(C, Y, gen[N], x_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
+        BICYCL::nupow_fast(C, Bcomm, gen[N], k_last, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
     }
 
     Acomm.resize(m);
@@ -841,20 +879,34 @@ inline void ZKQuad2Proof::prove(RandGen &randgen, const std::vector<std::vector<
 
     std::vector<QFI> Q_tmps(flat_idx.size());
 
-#pragma omp parallel
+    if (use_parallel)
     {
+#pragma omp parallel
+        {
 #pragma omp for nowait
+            for (size_t i = 0; i < flat_idx.size(); ++i)
+            {
+                size_t t = std::get<0>(flat_idx[i]);
+                size_t j = std::get<1>(flat_idx[i]);
+                BICYCL::nupow_fast(C, Q_tmps[i], gen[j], qs[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j],
+                                   tab2[j]);
+            }
+
+#pragma omp single
+            {
+                BICYCL::nupow_fast(C, Qy, gen[N], q_last_val, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
+            }
+        }
+    }
+    else
+    {
         for (size_t i = 0; i < flat_idx.size(); ++i)
         {
             size_t t = std::get<0>(flat_idx[i]);
             size_t j = std::get<1>(flat_idx[i]);
             BICYCL::nupow_fast(C, Q_tmps[i], gen[j], qs[t][j], max_bitlen[j], BICYCL::TABLE_W, tab1[j], tab2[j]);
         }
-
-#pragma omp single
-        {
-            BICYCL::nupow_fast(C, Qy, gen[N], q_last_val, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
-        }
+        BICYCL::nupow_fast(C, Qy, gen[N], q_last_val, max_bitlen[N], BICYCL::TABLE_W, tab1[N], tab2[N]);
     }
 
     Qcomm.resize(m);
@@ -1252,10 +1304,6 @@ inline bool PoLinkProof::verify(const ECGroup &EC)
 
     bool guo_ok = (lhs == rhs);
     bool ec_ok = EC.ec_point_eq(lhs_ec, rhs_ec);
-    if (!guo_ok)
-        std::cout << "PoLink verify failed at GUO check" << std::endl;
-    if (!ec_ok)
-        std::cout << "PoLink verify failed at EC check" << std::endl;
     return guo_ok && ec_ok;
 }
 

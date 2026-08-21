@@ -41,6 +41,9 @@ TEST_F(ClassGroupFixture, PoEVecProof)
     poevec_proof.prove(x, u, w);
 
     ASSERT_TRUE(poevec_proof.verify()) << "PoEVec proof verification failed";
+
+    poevec_proof.prove(x, u, w, sum_kx);
+    ASSERT_TRUE(poevec_proof.verify()) << "Optimized PoEVec proof verification failed";
 }
 
 // ---- ZKPoKRep proof ----
@@ -230,12 +233,8 @@ TEST_F(ClassGroupFixture, eVRFProof)
     for (size_t i = 0; i < n; i++)
         k[i] = randgen.random_mpz(q);
 
-    // ---- Max bitlen (computed from parameters) ----
-    // PoEVec: sum k_i*q_i where q_i ≈ 2^32, k_i < 2^350 → sum ≈ 2^395 → 400
-    // But shared with ZKQuad2 gen[0] which needs ~1600
-    // ZKQuad2 gen[0..3]: zk_bound ≈ 2^1792, q_tj ≈ 2^1536 → 1600
-    // ZKQuad2 gen[4]: k_last products ≈ 2^4287 → 4300
-    std::vector<size_t> max_bitlen = {2000, 2000, 2000, 2000, 4400};
+    // ---- Max bitlen (rigorously derived from the parameters) ----
+    std::vector<size_t> max_bitlen = BICYCL::evrf_exponent_bit_bounds(params, Cl);
 
     // ---- Construct eVRF ----
     BICYCL::eVRF evrf(params, EC, Cl, g, quad_gen, k, max_bitlen);

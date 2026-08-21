@@ -61,6 +61,8 @@ class PoEVecProof
                 std::shared_ptr<PoEVecSetup> precomp_setup, const size_t max_bitlen, QFI *precomp_tab1,
                 QFI *precomp_tab2);
     void prove(const std::vector<Mpz> &x, const QFI &u, const QFI &w);
+    // Optimized path for callers that already know sum_i k_i*x_i.
+    void prove(const std::vector<Mpz> &x, const QFI &u, const QFI &w, const Mpz &sum_kx);
     bool verify();
 
     // Batch verify: given multiple PoEVecProof instances with the same gen_list,

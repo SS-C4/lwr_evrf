@@ -3,6 +3,104 @@
 
 namespace BICYCL
 {
+inline std::vector<size_t> evrf_exponent_bit_bounds(const eVRFParams &params, const ClassGroup &C)
+{
+    if (params.n == 0)
+        throw std::invalid_argument("evrf_exponent_bit_bounds: n must be positive");
+    if (params.p <= 0L || params.q <= 1L)
+        throw std::invalid_argument("evrf_exponent_bit_bounds: p and q must be positive");
+
+    const Mpz one(1ul);
+    Mpz q_max;
+    Mpz::sub(q_max, params.q, one);
+
+    // Maximum s = p * sum_i h_i*k_i for h_i,k_i in [0,q-1].
+    Mpz s_max;
+    Mpz::mul(s_max, q_max, q_max);
+    Mpz::mul(s_max, s_max, Mpz(static_cast<unsigned long>(params.n)));
+    Mpz::mul(s_max, s_max, params.p);
+
+    Mpz d_max, d_remainder;
+    Mpz::fdiv_qr(d_max, d_remainder, s_max, params.q);
+
+    Mpz mask_bound = zk_bound(C);
+    Mpz mask_max;
+    Mpz::sub(mask_max, mask_bound, one);
+
+    // Fiat--Shamir c is a SHA3-256 digest interpreted as a nonnegative integer.
+    Mpz challenge_max(1ul);
+    Mpz::mulby2k(challenge_max, challenge_max, 256);
+    Mpz::sub(challenge_max, challenge_max, one);
+
+    auto max_assign = [](Mpz &dst, const Mpz &candidate)
+    {
+        if (candidate > dst)
+            dst = candidate;
+    };
+    auto response_bound = [&](const Mpz &witness_max)
+    {
+        Mpz bound;
+        Mpz::mul(bound, challenge_max, witness_max);
+        Mpz::add(bound, bound, mask_max);
+        return bound;
+    };
+
+    // g_1 carries s, a_1, d, the public dummy coordinate, key setup values,
+    // and the common-base PoEVec quotient.
+    Mpz g1_max = mask_max;
+    max_assign(g1_max, q_max);
+    max_assign(g1_max, s_max);
+    max_assign(g1_max, response_bound(s_max));
+
+    // g_2 additionally carries rho < B_zk. g_3 and g_4 only carry
+    // four-square coordinates (< q) alongside their proof masks.
+    Mpz g2_witness_max = mask_max;
+    max_assign(g2_witness_max, q_max);
+    Mpz g2_max = response_bound(g2_witness_max);
+    max_assign(g2_max, mask_max);
+    Mpz g34_max = response_bound(q_max);
+    max_assign(g34_max, mask_max);
+
+    // Sum of the absolute coefficients in the sparse eVRF relation.
+    Mpz q_sq, q_qminusone, two_q;
+    Mpz::mul(q_sq, params.q, params.q);
+    Mpz::mul(q_qminusone, params.q, q_max);
+    Mpz::mul(two_q, params.q, Mpz(2ul));
+
+    Mpz coeff_sum(5ul); // four a_j^2 terms and s^2
+    Mpz::add(coeff_sum, coeff_sum, two_q);
+    Mpz::add(coeff_sum, coeff_sum, q_sq);
+    Mpz::add(coeff_sum, coeff_sum, q_qminusone);
+    Mpz::add(coeff_sum, coeff_sum, q_max);
+
+    // b = Q(k).
+    Mpz mask_sq, k_last_max;
+    Mpz::mul(mask_sq, mask_max, mask_max);
+    Mpz::mul(k_last_max, coeff_sum, mask_sq);
+
+    // y = B_Q(x,k). rho has no quadratic coefficient, so it is intentionally
+    // excluded from the relation witness maximum.
+    Mpz relation_witness_max = s_max;
+    max_assign(relation_witness_max, q_max);
+    max_assign(relation_witness_max, d_max);
+    Mpz x_last_max;
+    Mpz::mul(x_last_max, coeff_sum, relation_witness_max);
+    Mpz::mul(x_last_max, x_last_max, mask_max);
+    Mpz::mul(x_last_max, x_last_max, Mpz(2ul));
+
+    // The last quotient exponent cannot exceed |b+c*y| in magnitude.
+    Mpz last_response_max;
+    Mpz::mul(last_response_max, challenge_max, x_last_max);
+    Mpz::add(last_response_max, last_response_max, k_last_max);
+    Mpz::add(last_response_max, last_response_max, one); // negative floor quotient allowance
+
+    Mpz auxiliary_max = k_last_max;
+    max_assign(auxiliary_max, x_last_max);
+    max_assign(auxiliary_max, last_response_max);
+
+    return {g1_max.nbits(), g2_max.nbits(), g34_max.nbits(), g34_max.nbits(), auxiliary_max.nbits()};
+}
+
 // Constructor (owns tables)
 inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
                   const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen)
@@ -96,7 +194,7 @@ inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGr
         Mpz::mul(pohp_x[i], ord, hx[i]);
 
     QFI u; // identity (unused base)
-    poevec_proof->prove(pohp_x, u, Ccomm);
+    poevec_proof->prove(pohp_x, u, Ccomm, ip_scaled);
 
     // ---- Step 2: Compute d, r, and four-square decomposition ----
     // d = floor(ip_scaled / q), r = ip_scaled mod q
@@ -183,7 +281,7 @@ inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGr
     for (size_t j = 0; j < 4; ++j)
     {
         QFI tmp;
-        BICYCL::nupow_fast(Cl, tmp, quad_gen[j], four_sq[j], gc_max_bitlen, BICYCL::TABLE_W, quad_tab1[j],
+        BICYCL::nupow_fast(Cl, tmp, quad_gen[j], four_sq[j], quad_max_bitlen[j], BICYCL::TABLE_W, quad_tab1[j],
                            quad_tab2[j]);
         Cl.nucomp(Xcomm[1], Xcomm[1], tmp);
     }

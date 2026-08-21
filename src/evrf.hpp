@@ -26,6 +26,10 @@ struct eVRFParams
     }
 };
 
+// Per-generator exponent widths for the fixed-base tables used by eVRF:
+// g_1, ..., g_4, followed by the auxiliary quadratic-relation generator.
+std::vector<size_t> evrf_exponent_bit_bounds(const eVRFParams &params, const ClassGroup &C);
+
 // eVRF: proves Y_ec = g_ec^{F_k(x)} where
 //   F_k(x) = floor(ord * <H(x), k> / q) mod ord
 //   ord = EC group order, H(x) hash to Z_q^n, k in Z_q^n

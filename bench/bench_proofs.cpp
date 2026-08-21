@@ -51,7 +51,7 @@ static void BM_PoEVecProve(benchmark::State &state)
 
     for (auto _ : state)
     {
-        poevec_proof.prove(x, u, w);
+        poevec_proof.prove(x, u, w, sum_kx);
     }
 }
 BENCHMARK(BM_PoEVecProve)->Arg(3);

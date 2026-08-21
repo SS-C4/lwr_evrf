@@ -66,22 +66,11 @@ void run_experiment(const ExperimentConfig &config, const BICYCL::ECGroup &EC, c
     for (size_t i = 0; i < n; i++)
         k[i] = randgen.random_mpz(q);
 
-    // Dynamic bitlengths for nupow precomputation and ZK proofs
-    size_t q_bits = q.nbits();
-    size_t n_bits = (n > 0) ? (size_t)std::ceil(std::log2((double)n)) : 0;
-    size_t zk_bound_bits = Cl.class_number_bound().nbits() + 256;
-
-    // base_bits covers secrets like ip_scaled (ord * n * p) and responses (k + c*x)
-    size_t base_bits = p_bits + n_bits + p_bits + q_bits;
-    size_t safe_base = std::max(zk_bound_bits + 256, base_bits + 512);
-
-    // last_bits covers quadratic terms like q^2 * k_i * k_j in masking
-    // k_i and k_j are up to zk_bound_bits, so k_i * k_j is 2 * zk_bound_bits.
-    size_t safe_last = std::max((size_t)4400, 2 * q_bits + 2 * zk_bound_bits + 512);
-
-    std::vector<size_t> max_bitlen = {safe_base, safe_base, safe_base, safe_base, safe_last};
-
-    std::cout << "Dynamic max_bitlen: [" << safe_base << ", ..., " << safe_last << "]\n";
+    std::vector<size_t> max_bitlen = BICYCL::evrf_exponent_bit_bounds(params, Cl);
+    std::cout << "Dynamic max_bitlen: [";
+    for (size_t i = 0; i < max_bitlen.size(); ++i)
+        std::cout << (i == 0 ? "" : ", ") << max_bitlen[i];
+    std::cout << "]\n";
 
     auto t2 = std::chrono::high_resolution_clock::now();
     BICYCL::eVRF evrf(params, EC, Cl, g, quad_gen, k, max_bitlen);
@@ -163,18 +152,11 @@ void run_batch_experiment(const ExperimentConfig &config, const BICYCL::ECGroup 
     for (size_t i = 0; i < n; i++)
         k[i] = randgen.random_mpz(q);
 
-    // Dynamic bitlengths (same as single demo)
-    size_t q_bits = q.nbits();
-    size_t n_bits = (n > 0) ? (size_t)std::ceil(std::log2((double)n)) : 0;
-    size_t zk_bound_bits = Cl.class_number_bound().nbits() + 256;
-
-    size_t base_bits = p_bits + n_bits + p_bits + q_bits;
-    size_t safe_base = std::max(zk_bound_bits + 256, base_bits + 512);
-    size_t safe_last = std::max((size_t)4400, 2 * q_bits + 2 * zk_bound_bits + 512);
-
-    std::vector<size_t> max_bitlen = {safe_base, safe_base, safe_base, safe_base, safe_last};
-
-    std::cout << "Dynamic max_bitlen: [" << safe_base << ", ..., " << safe_last << "]\n";
+    std::vector<size_t> max_bitlen = BICYCL::evrf_exponent_bit_bounds(params, Cl);
+    std::cout << "Dynamic max_bitlen: [";
+    for (size_t i = 0; i < max_bitlen.size(); ++i)
+        std::cout << (i == 0 ? "" : ", ") << max_bitlen[i];
+    std::cout << "]\n";
 
     // ---- Setup (shared across all instances) ----
     auto t0 = std::chrono::high_resolution_clock::now();

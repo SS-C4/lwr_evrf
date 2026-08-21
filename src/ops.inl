@@ -56,6 +56,9 @@ inline void nupow_fast(const ClassGroup &C, QFI &r, const QFI &f, const Mpz &n, 
         n_abs = n;
     }
 
+    if (n_abs.nbits() > t)
+        throw std::invalid_argument("nupow_fast: exponent exceeds the precomputed bit length");
+
     int d, e;
     d = (t + w - 1) / w;
     e = (d + 1) / 2;
@@ -87,10 +90,21 @@ inline void nupow_fast(const ClassGroup &C, QFI &r, const QFI &f, const Mpz &n, 
 
     std::vector<QFI> all_r_updates(e);
 
-#pragma omp parallel for if (!omp_in_parallel() && (VERIFIER_PARALLEL || !is_verifier))
-    for (int i = 0; i < e; i++)
+    const bool use_parallel = !omp_in_parallel() && omp_get_max_threads() > 1 && (VERIFIER_PARALLEL || !is_verifier);
+    if (use_parallel)
     {
-        C.nucomp(all_r_updates[i], tab1[first_exps[i]], tab2[second_exps[i]]);
+#pragma omp parallel for
+        for (int i = 0; i < e; i++)
+        {
+            C.nucomp(all_r_updates[i], tab1[first_exps[i]], tab2[second_exps[i]]);
+        }
+    }
+    else
+    {
+        for (int i = 0; i < e; ++i)
+        {
+            C.nucomp(all_r_updates[i], tab1[first_exps[i]], tab2[second_exps[i]]);
+        }
     }
 
     r = all_r_updates[e - 1];
