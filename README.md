@@ -12,7 +12,7 @@ Efficient Verifiable Random Function (eVRF) implementation using class group cry
 
 On macOS:
 ```bash
-brew install gmp openssl cmake
+brew install gmp openssl cmake llvm libomp go
 ```
 
 ## Build
@@ -21,58 +21,68 @@ brew install gmp openssl cmake
 # Initialize submodules (first time only)
 git submodule update --init --recursive
 
-# Build the Go LFS wrapper (if needed)
-cd external/go-lfs && go build -buildmode=c-archive -o lfs_wrapper.a && cd ../..
+# Regenerate the tracked Go LFS wrapper only after changing its Go source.
+(cd external/go-lfs && go build -buildmode=c-archive -o lfs_wrapper.a)
 
 # Configure and build
-mkdir -p build && cd build
-cmake ..
-cmake --build . --target lwr_evrf lwr_evrf_tests lwr_evrf_bench -j$(sysctl -n hw.ncpu)
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target evrf_demo lwr_evrf_tests lwr_evrf_bench --parallel
 ```
+
+If changing compilers or dependency locations, remove `build/` and configure
+again so CMake does not reuse the old compiler cache.
 
 ## Usage
 
 ### Run the eVRF
-```bash
-./build/lwr_evrf
-```
 
-### Run the End-to-End Demo
-Runs the full eVRF protocol (precomputation, prove, verify) with parameters $n=7000, p=2^{32}, q=2^{350}$ and displays step-by-step timings:
+The `evrf_demo` executable is the end-to-end eVRF program. It performs costly
+class-group precomputation; build first, then run it once when collecting a
+measurement.
+
 ```bash
 ./build/evrf_demo
 ```
 
 ### Run Tests
-Uses [Google Test](https://github.com/google/googletest). Downloaded automatically via CMake FetchContent.
+
+Uses [Google Test](https://github.com/google/googletest), downloaded by CMake
+on the first configure.
+
 ```bash
-# Run all tests
-./build/lwr_evrf_tests
+# All tests
+ctest --test-dir build --output-on-failure
 
-# Run specific tests
-./build/lwr_evrf_tests --gtest_filter="*PoEVec*"
+# One test group
+./build/lwr_evrf_tests --gtest_filter="*PoLinkProof"
 
-# List all available tests
+# List test names without running them
 ./build/lwr_evrf_tests --gtest_list_tests
-
-# Run via ctest
-cd build && ctest
 ```
 
 ### Run Benchmarks
-Uses [Google Benchmark](https://github.com/google/benchmark). Automatically determines iteration count and computes statistics.
+
+Uses [Google Benchmark](https://github.com/google/benchmark). Benchmarks run
+their target repeatedly, so use a filter when measuring a single proof system.
+
 ```bash
 # Run all benchmarks
 ./build/lwr_evrf_bench
 
 # Run specific benchmarks
-./build/lwr_evrf_bench --benchmark_filter="BM_PoE"
+./build/lwr_evrf_bench --benchmark_filter="BM_PoLinkProve"
 
 # Output in JSON format
 ./build/lwr_evrf_bench --benchmark_format=json
 
 # Save results to file
 ./build/lwr_evrf_bench --benchmark_out=results.json --benchmark_out_format=json
+```
+
+### Clean generated files
+
+```bash
+rm -rf build
 ```
 
 ## eVRF Protocol

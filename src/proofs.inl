@@ -999,12 +999,6 @@ inline bool ZKQuad2Proof::batch_verify(RandGen &randgen, std::vector<ZKQuad2Proo
     const auto &t1 = proofs[0]->tab1;
     const auto &t2 = proofs[0]->tab2;
 
-    for (size_t i = 1; i < N; ++i)
-    {
-        if (!(proofs[i]->g1 == g1) || !(proofs[i]->g2 == g2))
-            throw std::invalid_argument("PoLinkProof::batch_verify: proofs must share both GUO bases");
-    }
-
     // Sample random challenges (statistical security)
     Mpz bound(1ul);
     Mpz::mulby2k(bound, bound, STAT_SEC_BITS);
@@ -1278,6 +1272,12 @@ inline bool PoLinkProof::batch_verify(RandGen &randgen, std::vector<PoLinkProof 
     const auto &mbl = proofs[0]->max_bitlen;
     const auto &t1 = proofs[0]->tab1;
     const auto &t2 = proofs[0]->tab2;
+
+    for (size_t i = 1; i < N; ++i)
+    {
+        if (!(proofs[i]->g1 == g1) || !(proofs[i]->g2 == g2))
+            throw std::invalid_argument("PoLinkProof::batch_verify: proofs must share both GUO bases");
+    }
 
     Mpz bound(1ul);
     Mpz::mulby2k(bound, bound, STAT_SEC_BITS);
