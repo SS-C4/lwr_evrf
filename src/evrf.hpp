@@ -118,10 +118,13 @@ class BatchEVRF
     std::vector<Mpz> k;
     std::vector<size_t> max_bitlen;
 
+    void save_setup_file(const std::string &path) const;
+    void load_setup_file(const std::string &path);
+
   public:
     BatchEVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
               const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen,
-              size_t batch_size);
+              size_t batch_size, const std::string &setup_file = {}, bool load_setup = false);
     ~BatchEVRF();
 
     void prove(RandGen &randgen, const std::vector<std::vector<Mpz>> &hx_vec, const ECGroup &EC,

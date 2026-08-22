@@ -1,6 +1,6 @@
 # LWR eVRF
 
-Efficient Verifiable Random Function (eVRF) implementation using class group cryptography built on top of [BICYCL](https://github.com/music-group/BICYCL).
+Exponent Verifiable Random Function (eVRF) implementation using class group cryptography built on top of [BICYCL](https://github.com/music-group/BICYCL).
 
 ## Prerequisites
 
@@ -44,6 +44,20 @@ measurement.
 ./build/evrf_demo
 ```
 
+The expensive shared `BatchEVRF` setup can optionally be cached.  Saving a
+cache computes setup normally and writes it after successful construction;
+loading skips that computation and checks that the discriminant, protocol
+parameters, generators, secret key, exponent bounds, `TABLE_W`, and cache
+format all match.
+
+```bash
+./build/evrf_demo --save-setup results/evrf_setup.cache
+./build/evrf_demo --load-setup results/evrf_setup.cache
+```
+
+The default invocation does not read or write a cache.  The cache contains
+setup material only; fresh inputs and proofs are still generated on every run.
+
 ### Run Tests
 
 Uses [Google Test](https://github.com/google/googletest), downloaded by CMake
@@ -78,6 +92,38 @@ their target repeatedly, so use a filter when measuring a single proof system.
 # Save results to file
 ./build/lwr_evrf_bench --benchmark_out=results.json --benchmark_out_format=json
 ```
+
+### Reproduce paper experiments
+
+The paper experiments are kept separately from the normal demo and benchmark
+targets.  They are intentionally not run during configuration or build: each
+script rebuilds `evrf_demo` with one narrowly scoped parameter substitution,
+runs the experiment, writes raw output and CSV data under `results/`, and
+restores the source files afterward.  The generated results directory is
+ignored by Git.
+
+Install the optional plotting dependency first:
+
+```bash
+python3 -m pip install matplotlib
+```
+
+Then run the experiments individually from the repository root:
+
+```bash
+python3 experiments/parallelism.py      # OMP threads 1..12; batch size 1000
+python3 experiments/precomputation.py   # TABLE_W = 8, 10, 12, 14; batch size 1000
+python3 experiments/batching.py         # batch sizes 1, 4, 16, 64, 256, 1024
+python3 experiments/discriminant.py     # 1827/3072-bit discriminants; batch size 1000
+```
+
+Each script leaves its `.txt` timing output, `.csv` measurements, and (when
+Matplotlib is installed) `.png` plot in `results/`.  These experiments are
+slow and should be run separately on the machine used for the artifact
+measurements.  Where parameters are shared, the scripts reuse setup caches in
+`results/`; caches are parameter-checked by `evrf_demo`.  The scripts require a configured build directory and preserve
+the repository's default values (`TABLE_W = 12`, batch size 1000, and a
+3072-bit discriminant).
 
 ### Clean generated files
 

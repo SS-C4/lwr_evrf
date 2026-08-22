@@ -1,5 +1,7 @@
 #include "evrf.hpp"
+#include <fstream>
 #include <omp.h>
+#include <cstdio>
 
 namespace BICYCL
 {
@@ -345,39 +347,187 @@ inline bool eVRF::verify(const ECGroup &EC)
 
 // ---- BatchEVRF ----
 
-inline BatchEVRF::BatchEVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
-                            const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k,
-                            const std::vector<size_t> &max_bitlen, size_t batch_size)
-    : num_generators(quad_gen.size()), params(params), Cl(C), gc(gc), quad_gen(quad_gen), k(k), max_bitlen(max_bitlen)
+inline QFI read_setup_qfi(std::istream &in)
 {
-    // Allocate and precompute tables once
-    size_t tab_size = 1ULL << BICYCL::TABLE_W;
-    size_t gc_max_bitlen = max_bitlen.empty() ? 0 : max_bitlen[0];
-    shared_tab1.resize(num_generators);
-    shared_tab2.resize(num_generators);
+    Mpz a, b, c;
+    if (!(in >> a >> b >> c))
+        throw std::runtime_error("invalid eVRF setup cache: truncated class-group element");
+    return QFI(a, b, c);
+}
 
+inline void write_setup_qfi(std::ostream &out, const QFI &f)
+{
+    out << f.a() << ' ' << f.b() << ' ' << f.c() << '\n';
+}
+
+inline void require_setup(bool condition, const std::string &message)
+{
+    if (!condition)
+        throw std::runtime_error("eVRF setup cache mismatch: " + message);
+}
+
+inline void BatchEVRF::save_setup_file(const std::string &path) const
+{
+    const std::string temporary_path = path + ".tmp";
+    std::ofstream out(temporary_path);
+    if (!out)
+        throw std::runtime_error("could not open eVRF setup cache for writing: " + temporary_path);
+
+    out << "LWR_EVRF_BATCH_SETUP_V1\n";
+    out << TABLE_W << ' ' << params.n << ' ' << params.stat_sec_bits << '\n';
+    out << params.p << '\n' << params.q << '\n' << Cl.discriminant() << '\n';
+    write_setup_qfi(out, gc);
+
+    out << quad_gen.size() << '\n';
+    for (const QFI &f : quad_gen)
+        write_setup_qfi(out, f);
+
+    out << k.size() << '\n';
+    for (const Mpz &v : k)
+        out << v << '\n';
+
+    out << max_bitlen.size() << '\n';
+    for (size_t v : max_bitlen)
+        out << v << '\n';
+
+    const size_t tab_size = 1ULL << TABLE_W;
+    out << tab_size << '\n';
     for (size_t i = 0; i < num_generators; ++i)
     {
-        shared_tab1[i] = new BICYCL::QFI[tab_size];
-        shared_tab2[i] = new BICYCL::QFI[tab_size];
-        size_t mbl = (i < max_bitlen.size()) ? max_bitlen[i] : gc_max_bitlen;
-        BICYCL::nupow_precomp(C, shared_tab1[i], shared_tab2[i], quad_gen[i], mbl);
+        for (size_t j = 0; j < tab_size; ++j)
+            write_setup_qfi(out, shared_tab1[i][j]);
+        for (size_t j = 0; j < tab_size; ++j)
+            write_setup_qfi(out, shared_tab2[i][j]);
     }
 
-    // Compute shared setup for PoEVec (gen_list, G_hat, r_delegation)
-    shared_setup = std::make_shared<PoEVecSetup>();
-    shared_setup->gen_list.resize(k.size());
-    for (size_t i = 0; i < k.size(); ++i)
+    out << shared_setup->gen_list.size() << '\n';
+    for (const QFI &f : shared_setup->gen_list)
+        write_setup_qfi(out, f);
+    out << shared_setup->r_delegation << '\n';
+    out << shared_setup->G_hat.size() << '\n';
+    for (const QFI &f : shared_setup->G_hat)
+        write_setup_qfi(out, f);
+
+    out.close();
+    if (!out)
+        throw std::runtime_error("failed while writing eVRF setup cache: " + temporary_path);
+    if (std::rename(temporary_path.c_str(), path.c_str()) != 0)
+        throw std::runtime_error("could not replace eVRF setup cache: " + path);
+}
+
+inline void BatchEVRF::load_setup_file(const std::string &path)
+{
+    std::ifstream in(path);
+    if (!in)
+        throw std::runtime_error("could not open eVRF setup cache for reading: " + path);
+
+    std::string magic;
+    size_t cached_table_w, cached_n, cached_stat_sec_bits;
+    in >> magic >> cached_table_w >> cached_n >> cached_stat_sec_bits;
+    require_setup(magic == "LWR_EVRF_BATCH_SETUP_V1", "unsupported cache format");
+    require_setup(cached_table_w == TABLE_W, "TABLE_W differs");
+    require_setup(cached_n == params.n, "vector dimension differs");
+    require_setup(cached_stat_sec_bits == params.stat_sec_bits, "statistical security parameter differs");
+
+    Mpz cached_p, cached_q, cached_disc;
+    in >> cached_p >> cached_q >> cached_disc;
+    require_setup(cached_p == params.p && cached_q == params.q, "protocol moduli differ");
+    require_setup(cached_disc == Cl.discriminant(), "class-group discriminant differs");
+    require_setup(read_setup_qfi(in) == gc, "main generator differs");
+
+    size_t count;
+    in >> count;
+    require_setup(count == quad_gen.size(), "quadratic generator count differs");
+    for (const QFI &f : quad_gen)
+        require_setup(read_setup_qfi(in) == f, "quadratic generator differs");
+
+    in >> count;
+    require_setup(count == k.size(), "secret-key length differs");
+    for (const Mpz &v : k)
     {
-        BICYCL::nupow_fast(C, shared_setup->gen_list[i], gc, k[i], gc_max_bitlen, BICYCL::TABLE_W, shared_tab1[0],
-                           shared_tab2[0]);
+        Mpz cached;
+        in >> cached;
+        require_setup(cached == v, "secret key differs");
     }
 
-    size_t padded_size = (k.size() + BICYCL::MSM_C - 1) / BICYCL::MSM_C * BICYCL::MSM_C;
-    shared_setup->gen_list.resize(padded_size, C.one());
+    in >> count;
+    require_setup(count == max_bitlen.size(), "exponent-bound count differs");
+    for (size_t v : max_bitlen)
+    {
+        size_t cached;
+        in >> cached;
+        require_setup(cached == v, "exponent bound differs");
+    }
 
-    RandGen randgen;
-    msm_delegation_precomp(C, randgen, shared_setup->gen_list, shared_setup->G_hat, shared_setup->r_delegation);
+    size_t tab_size;
+    in >> tab_size;
+    require_setup(tab_size == (1ULL << TABLE_W), "table size differs");
+    shared_tab1.resize(num_generators);
+    shared_tab2.resize(num_generators);
+    for (size_t i = 0; i < num_generators; ++i)
+    {
+        shared_tab1[i] = new QFI[tab_size];
+        shared_tab2[i] = new QFI[tab_size];
+        for (size_t j = 0; j < tab_size; ++j)
+            shared_tab1[i][j] = read_setup_qfi(in);
+        for (size_t j = 0; j < tab_size; ++j)
+            shared_tab2[i][j] = read_setup_qfi(in);
+    }
+
+    shared_setup = std::make_shared<PoEVecSetup>();
+    in >> count;
+    shared_setup->gen_list.resize(count);
+    for (QFI &f : shared_setup->gen_list)
+        f = read_setup_qfi(in);
+    in >> shared_setup->r_delegation >> count;
+    shared_setup->G_hat.resize(count);
+    for (QFI &f : shared_setup->G_hat)
+        f = read_setup_qfi(in);
+    require_setup(static_cast<bool>(in), "truncated cache");
+}
+
+inline BatchEVRF::BatchEVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
+                            const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k,
+                            const std::vector<size_t> &max_bitlen, size_t batch_size,
+                            const std::string &setup_file, bool load_setup)
+    : num_generators(quad_gen.size()), params(params), Cl(C), gc(gc), quad_gen(quad_gen), k(k), max_bitlen(max_bitlen)
+{
+    if (load_setup && setup_file.empty())
+        throw std::invalid_argument("BatchEVRF: --load-setup requires a cache file");
+    if (load_setup)
+        load_setup_file(setup_file);
+    else
+    {
+        // Allocate and precompute tables once.
+        size_t tab_size = 1ULL << BICYCL::TABLE_W;
+        size_t gc_max_bitlen = max_bitlen.empty() ? 0 : max_bitlen[0];
+        shared_tab1.resize(num_generators);
+        shared_tab2.resize(num_generators);
+
+        for (size_t i = 0; i < num_generators; ++i)
+        {
+            shared_tab1[i] = new BICYCL::QFI[tab_size];
+            shared_tab2[i] = new BICYCL::QFI[tab_size];
+            size_t mbl = (i < max_bitlen.size()) ? max_bitlen[i] : gc_max_bitlen;
+            BICYCL::nupow_precomp(C, shared_tab1[i], shared_tab2[i], quad_gen[i], mbl);
+        }
+
+        // Compute shared setup for PoEVec (gen_list, G_hat, r_delegation).
+        shared_setup = std::make_shared<PoEVecSetup>();
+        shared_setup->gen_list.resize(k.size());
+        for (size_t i = 0; i < k.size(); ++i)
+            BICYCL::nupow_fast(C, shared_setup->gen_list[i], gc, k[i], gc_max_bitlen, BICYCL::TABLE_W,
+                               shared_tab1[0], shared_tab2[0]);
+
+        size_t padded_size = (k.size() + BICYCL::MSM_C - 1) / BICYCL::MSM_C * BICYCL::MSM_C;
+        shared_setup->gen_list.resize(padded_size, C.one());
+
+        RandGen randgen;
+        msm_delegation_precomp(C, randgen, shared_setup->gen_list, shared_setup->G_hat,
+                                shared_setup->r_delegation);
+        if (!setup_file.empty())
+            save_setup_file(setup_file);
+    }
 
     // Create batch_size eVRF instances, all sharing the same tables and setup
     instances.reserve(batch_size);

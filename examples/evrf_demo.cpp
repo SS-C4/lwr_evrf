@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <stdexcept>
 
 #include "evrf_params.hpp"
 
@@ -131,7 +132,7 @@ void run_experiment(const ExperimentConfig &config, const BICYCL::ECGroup &EC, c
 
 void run_batch_experiment(const ExperimentConfig &config, const BICYCL::ECGroup &EC, const BICYCL::ClassGroup &Cl,
                           const BICYCL::QFI &g, const std::vector<BICYCL::QFI> &quad_gen, BICYCL::RandGen &randgen,
-                          size_t batch_size = 10)
+                          size_t batch_size = 10, const std::string &setup_file = {}, bool load_setup = false)
 {
     BICYCL::Mpz p = EC.order();
     size_t p_bits = p.nbits();
@@ -160,9 +161,10 @@ void run_batch_experiment(const ExperimentConfig &config, const BICYCL::ECGroup 
 
     // ---- Setup (shared across all instances) ----
     auto t0 = std::chrono::high_resolution_clock::now();
-    BICYCL::BatchEVRF batch(params, EC, Cl, g, quad_gen, k, max_bitlen, batch_size);
+    BICYCL::BatchEVRF batch(params, EC, Cl, g, quad_gen, k, max_bitlen, batch_size, setup_file, load_setup);
     auto t1 = std::chrono::high_resolution_clock::now();
-    std::cout << "BatchEVRF setup: " << std::chrono::duration<double>(t1 - t0).count() << " s" << std::endl;
+    std::cout << "BatchEVRF setup (" << (load_setup ? "loaded" : "computed") << "): "
+              << std::chrono::duration<double>(t1 - t0).count() << " s" << std::endl;
 
     // ---- Generate different inputs for each instance ----
     std::vector<std::vector<BICYCL::Mpz>> hx_vec(batch_size);
@@ -228,13 +230,57 @@ void run_batch_experiment(const ExperimentConfig &config, const BICYCL::ECGroup 
     }
 }
 
-int main()
+int main(int argc, char **argv)
 {
     std::cout << "=== eVRF Multi-Experiment Demo ===\n";
 
+    std::string setup_file;
+    bool load_setup = false;
+    for (int i = 1; i < argc; ++i)
+    {
+        std::string option(argv[i]);
+        if ((option == "--save-setup" || option == "--load-setup") && i + 1 < argc)
+        {
+            setup_file = argv[++i];
+            load_setup = option == "--load-setup";
+        }
+        else if (option == "--help")
+        {
+            std::cout << "Usage: evrf_demo [--save-setup FILE | --load-setup FILE]\n";
+            return 0;
+        }
+        else
+        {
+            throw std::invalid_argument("unknown or incomplete option: " + option);
+        }
+    }
+
     // ---- Setup (once) ----
     BICYCL::ClassGroup Cl = sample_group(42);
-    BICYCL::QFI g = Cl.primeform(BICYCL::Mpz(3ul));
+    // The fixed prime 3 is not guaranteed to split for every sampled
+    // discriminant (in particular, not for every experiment bit length).
+    // Choose a valid small prime form instead, while keeping this setup
+    // deterministic through the seeded generator.
+    BICYCL::QFI g;
+    BICYCL::Mpz fixed_prime(3ul);
+    if (Cl.discriminant().kronecker(fixed_prime) == 1)
+    {
+        g = Cl.primeform(fixed_prime);
+    }
+    else
+    {
+        BICYCL::RandGen generator_randgen;
+        generator_randgen.set_seed(BICYCL::Mpz(44L));
+        while (true)
+        {
+            BICYCL::Mpz prime = generator_randgen.random_prime(64);
+            if (Cl.discriminant().kronecker(prime) == 1)
+            {
+                g = Cl.primeform(prime);
+                break;
+            }
+        }
+    }
 
     BICYCL::SecLevel seclevel(128);
     BICYCL::ECGroup EC(seclevel);
@@ -252,7 +298,7 @@ int main()
     for (const auto &config : experiments)
     {
         // run_experiment(config, EC, Cl, g, quad_gen, randgen);
-        run_batch_experiment(config, EC, Cl, g, quad_gen, randgen, 1000);
+        run_batch_experiment(config, EC, Cl, g, quad_gen, randgen, 1000, setup_file, load_setup);
     }
 
     std::cout << "\nAll experiments completed successfully.\n";
