@@ -111,8 +111,8 @@ python3 -m pip install matplotlib
 Then run the experiments individually from the repository root:
 
 ```bash
-python3 experiments/parallelism.py      # OMP threads 1..12; batch size 1000
-python3 experiments/precomputation.py   # TABLE_W = 8, 10, 12, 14; batch size 1000
+python3 experiments/parallelism.py      # OMP threads 1, 2, 4, 6, 8, 10, 12; batch size 1000
+python3 experiments/precomputation.py   # TABLE_W = 8, 10, 12, 13; batch size 1000
 python3 experiments/batching.py         # batch sizes 1, 4, 16, 64, 256, 1024
 python3 experiments/discriminant.py     # 1827/3072-bit discriminants; batch size 1000
 ```
@@ -121,7 +121,9 @@ Each script leaves its `.txt` timing output, `.csv` measurements, and (when
 Matplotlib is installed) `.png` plot in `results/`.  These experiments are
 slow and should be run separately on the machine used for the artifact
 measurements.  Where parameters are shared, the scripts reuse setup caches in
-`results/`; caches are parameter-checked by `evrf_demo`.  The scripts require a configured build directory and preserve
+`results/`; caches are parameter-checked by `evrf_demo`.  The precomputation
+plot uses an estimated full table size in MiB.  The scripts require a
+configured build directory and preserve
 the repository's default values (`TABLE_W = 12`, batch size 1000, and a
 3072-bit discriminant).
 
