@@ -44,6 +44,13 @@ measurement.
 ./build/evrf_demo
 ```
 
+Pass `--blinded` to run the blinded-key variant (see
+[Blinded-key variant](#blinded-key-variant)) instead of the main construction:
+
+```bash
+./build/evrf_demo --blinded
+```
+
 The expensive shared `BatchEVRF` setup can optionally be cached.  Saving a
 cache computes setup normally and writes it after successful construction;
 loading skips that computation and checks that the discriminant, protocol
@@ -57,6 +64,10 @@ format all match.
 
 The default invocation does not read or write a cache.  The cache contains
 setup material only; fresh inputs and proofs are still generated on every run.
+A blinded-key cache uses its own format and also stores the key-blinding
+exponents, so main-construction and blinded-key caches are not
+interchangeable; pass `--blinded` together with `--save-setup`/`--load-setup`
+to use one.
 
 ### Run Tests
 
@@ -69,6 +80,9 @@ ctest --test-dir build --output-on-failure
 
 # One test group
 ./build/lwr_evrf_tests --gtest_filter="*PoLinkProof"
+
+# End-to-end eVRF tests (main construction and blinded-key variant)
+./build/lwr_evrf_tests --gtest_filter="*eVRFProof*"
 
 # List test names without running them
 ./build/lwr_evrf_tests --gtest_list_tests
@@ -115,6 +129,7 @@ python3 experiments/parallelism.py      # OMP threads 1, 2, 4, 6, 8, 10, 12; bat
 python3 experiments/precomputation.py   # TABLE_W = 8, 10, 12, 13; batch size 1000
 python3 experiments/batching.py         # batch sizes 1, 4, 16, 64, 256, 1024
 python3 experiments/discriminant.py     # 1827/3072-bit discriminants; batch size 1000
+python3 experiments/blinded.py          # blinded-key variant; 1827/3072-bit discriminants; batch size 1000
 ```
 
 Each script leaves its `.txt` timing output, `.csv` measurements, and (when
@@ -161,6 +176,26 @@ To prove this statement in Zero-Knowledge without revealing $k$, the protocol ex
 4. **PoLink (Cross-Group Proof of Equivalence)**
    Finally, the prover executes a Fiat-Shamir equivalent `PoLink` bridging the first coordinate of the blinded Class Group commitment $X_2 = g_1^d g_2^\rho$ and the Elliptic Curve output $w_{EC} = g_{EC}^{d \bmod p}$, mathematically guaranteeing the linked exponent and the protocol output are valid.
 
+### Blinded-key variant
+
+In the main construction the verification key $K_i = g_1^{k_i}$ determines $k$
+information-theoretically, so security additionally relies on a key-relation
+assumption. The blinded-key variant (`eVRFParams::blinded_key`, `--blinded`)
+removes that assumption and relies on LWR pseudorandomness alone:
+
+- **Key generation** additionally samples $\rho_i \in [0, 2^{256})$
+  (`KEY_BLIND_BITS`) and publishes $K_i = g_1^{k_i} g_2^{\rho_i}$; $(k, \rho)$ is the secret key.
+- **PoHP**: $C = \prod_i K_i^{\text{ord} \cdot h_i} = g_1^s g_2^{\rho_C}$ with
+  $\rho_C = \text{ord} \cdot \langle H(x), \rho \rangle$, and the prover's
+  common-base response becomes $g_1^{\sum_i k_i q_i} g_2^{\sum_i \rho_i q_i}$.
+- **ZKQuad2**: the first commitment $X_0 = C$ has arity 2 with witness
+  $(s, \rho_C)$, giving arities $(2,4,2,1)$. The quadratic relation is
+  unchanged, since every coefficient involving $\rho_C$ is zero.
+
+PoLink and the verifier's length-$n$ MSM are unchanged. The prover performs
+four extra fixed-base exponentiations on $g_2$, and the proof grows by one
+256-bit residue.
+
 
 ## Project Structure
 
@@ -190,7 +225,7 @@ To prove this statement in Zero-Knowledge without revealing $k$, the protocol ex
 | Proof | Description |
 |-------|-------------|
 | **PoE** | Proof of Exponentiation: proves $w = g^x$ for public $x$. Verifier checks $w = Q^l \cdot g^r$ |
-| **PoEVec** | Vector PoE: proves $w = \prod_i g_i^{x_i}$ where $g_i = g^{k_i}$. Prover computes $Q = g^{\sum_i k_i q_i}$ (single exp). Verifier checks $w = Q^l \cdot \prod_i g_i^{r_i}$ |
+| **PoEVec** | Vector PoE: proves $w = \prod_i g_i^{x_i}$ where $g_i = g^{k_i}$. Prover computes $Q = g^{\sum_i k_i q_i}$ (single exp). With key blinding, $g_i = g^{k_i} h^{\rho_i}$ and $Q = g^{\sum_i k_i q_i} h^{\sum_i \rho_i q_i}$. Verifier checks $w = Q^l \cdot \prod_i g_i^{r_i}$ |
 | **ZKPoKRep** | ZK proof of knowledge of $x$ such that $w = g^x$ |
 | **ZKQuad** | ZK proof that $w = \prod_i g_i^{x_i}$ and $\sum_{i,j} a_{ij} x_i x_j = 0$ |
 | **ZKQuad2** | ZK proof over $m$ commitments $X_t = \prod_j g_j^{x_{t,j}}$ with cross-commitment quadratic constraints $\sum a^{t,t'}_{j,j'} x_{t,j} x_{t',j'} = 0$ |

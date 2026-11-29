@@ -45,8 +45,8 @@ def batch_size_replacement(batch_size: int) -> tuple[Path, str, str]:
     demo = ROOT / "examples" / "evrf_demo.cpp"
     return (
         demo,
-        "        run_batch_experiment(config, EC, Cl, g, quad_gen, randgen, 1000, setup_file, load_setup);",
-        f"        run_batch_experiment(config, EC, Cl, g, quad_gen, randgen, {batch_size}, setup_file, load_setup);",
+        "        run_batch_experiment(config, EC, Cl, g, quad_gen, randgen, 1000, setup_file, load_setup, blinded_key);",
+        f"        run_batch_experiment(config, EC, Cl, g, quad_gen, randgen, {batch_size}, setup_file, load_setup, blinded_key);",
     )
 
 
@@ -62,7 +62,7 @@ def build_demo() -> None:
     )
 
 
-def run_demo(output_name: str, *, threads: int | None = None, setup_file: Path | None = None, load_setup: bool = False) -> str:
+def run_demo(output_name: str, *, threads: int | None = None, setup_file: Path | None = None, load_setup: bool = False, blinded: bool = False) -> str:
     if not DEMO.exists():
         raise SystemExit("Missing build/evrf_demo; configure and build the project first.")
     # Rebuild while temporary source substitutions are active.  CMake tracks
@@ -72,6 +72,8 @@ def run_demo(output_name: str, *, threads: int | None = None, setup_file: Path |
     if threads is not None:
         env["OMP_NUM_THREADS"] = str(threads)
     command = [str(DEMO)]
+    if blinded:
+        command.append("--blinded")
     if setup_file is not None:
         command.extend(["--load-setup" if load_setup else "--save-setup", str(setup_file)])
     try:

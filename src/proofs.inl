@@ -217,6 +217,18 @@ inline PoEVecProof::PoEVecProof(const ClassGroup &C, const QFI &gen, const std::
 {
 }
 
+inline void PoEVecProof::set_key_blinding(const QFI &blind_gen, const std::vector<Mpz> &rho,
+                                          size_t blind_max_bitlen, QFI *blind_tab1, QFI *blind_tab2)
+{
+    if (rho.size() != k.size())
+        throw std::invalid_argument("PoEVecProof::set_key_blinding: rho has the wrong dimension");
+    this->blind_gen = blind_gen;
+    this->rho = rho;
+    this->blind_max_bitlen = blind_max_bitlen;
+    this->blind_tab1 = blind_tab1;
+    this->blind_tab2 = blind_tab2;
+}
+
 inline void PoEVecProof::prove(const std::vector<Mpz> &x, const QFI &u, const QFI &w)
 {
     if (x.size() != k.size())
@@ -267,8 +279,26 @@ inline void PoEVecProof::prove(const std::vector<Mpz> &x, const QFI &u, const QF
     // Q = g^{sum_i k_i * q_i}
     BICYCL::nupow_fast(C, Q, gen, sum_kq, max_bitlen, BICYCL::TABLE_W, tab1, tab2);
 
+    if (!rho.empty())
+    {
+        // Blinded bases: Q = prod_i g_i^{q_i} = gen^{sum_i k_i*q_i} * blind_gen^{sum_i rho_i*q_i}
+        Mpz sum_rhoq(0ul);
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            Mpz q_i, r_i;
+            Mpz::fdiv_qr(q_i, r_i, x[i], l);
+            Mpz::addmul(sum_rhoq, rho[i], q_i);
+        }
+        QFI blind_part;
+        BICYCL::nupow_fast(C, blind_part, blind_gen, sum_rhoq, blind_max_bitlen, BICYCL::TABLE_W, blind_tab1,
+                           blind_tab2);
+        C.nucomp(Q, Q, blind_part);
+    }
+
     if (needs_delegation_hint)
     {
+        if (!rho.empty() && BICYCL::MSM_C > 1)
+            throw std::invalid_argument("PoEVecProof::prove: MSM delegation hints do not support key blinding");
         size_t padded_size = setup->gen_list.size();
         exponents.resize(padded_size, BICYCL::Mpz(0ul));
 

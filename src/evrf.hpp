@@ -19,16 +19,26 @@ struct eVRFParams
     Mpz p;             // EC group order / LWR output modulus
     Mpz q;             // Key modulus / rounding modulus (k in Z_q, q multiple of p)
     size_t stat_sec_bits; // Statistical security parameter for RLC checks
+    bool blinded_key;     // Blinded-key variant: K_i = g_1^{k_i} g_2^{rho_i}
 
-    eVRFParams(size_t n, const Mpz &p, const Mpz &q, size_t stat_sec_bits = STAT_SEC_BITS)
-        : n(n), p(p), q(q), stat_sec_bits(stat_sec_bits)
+    eVRFParams(size_t n, const Mpz &p, const Mpz &q, size_t stat_sec_bits = STAT_SEC_BITS, bool blinded_key = false)
+        : n(n), p(p), q(q), stat_sec_bits(stat_sec_bits), blinded_key(blinded_key)
     {
     }
 };
 
+// Bit length of the key-blinding exponents rho_i (2*lambda for lambda = 128).
+inline size_t KEY_BLIND_BITS = 256;
+
 // Per-generator exponent widths for the fixed-base tables used by eVRF:
 // g_1, ..., g_4, followed by the auxiliary quadratic-relation generator.
 std::vector<size_t> evrf_exponent_bit_bounds(const eVRFParams &params, const ClassGroup &C);
+
+// Verification key K_i = g_1^{k_i}, or K_i = g_1^{k_i} g_2^{rho_i} when rho is nonempty.
+std::vector<QFI> evrf_key_commitments(const ClassGroup &C, const std::vector<QFI> &quad_gen,
+                                      const std::vector<Mpz> &k, const std::vector<Mpz> &rho,
+                                      const std::vector<size_t> &max_bitlen, const std::vector<QFI *> &tab1,
+                                      const std::vector<QFI *> &tab2);
 
 // eVRF: proves Y_ec = g_ec^{F_k(x)} where
 //   F_k(x) = floor(ord * <H(x), k> / q) mod ord
@@ -41,6 +51,10 @@ std::vector<size_t> evrf_exponent_bit_bounds(const eVRFParams &params, const Cla
 //   3. ZKQuad2: prove the quadratic relation over commitments
 //      X_0 = C, X_1 = prod g_j^{a_j}, X_2 = g_1^d g_2^rho, X_3 = g_1^1 (dummy)
 //   4. PoLink: link the first coordinate d of X_2 to Y_ec = g_ec^d
+//
+// Blinded-key variant (params.blinded_key): the key is K_i = g_1^{k_i} g_2^{rho_i} with
+// rho_i < 2^KEY_BLIND_BITS, so C = g_1^s g_2^{rho_C} with rho_C = ord * <H(x), rho>, and
+// X_0 has arity 2 with witness (s, rho_C).
 class eVRF
 {
   protected:
@@ -52,6 +66,7 @@ class eVRF
     ECPoint wec;         // Y_ec
     std::vector<Mpz> hx; // H(x) hash values
     std::vector<Mpz> k;  // secret key
+    std::vector<Mpz> rho; // key-blinding exponents (blinded-key variant only, otherwise empty)
 
     // Precomputed tables for all generators (gc and quad_gen)
     size_t gc_max_bitlen;
@@ -65,10 +80,11 @@ class eVRF
     Mpz d_val;                // floor(ip_scaled / q)
     Mpz r_val;                // ip_scaled mod q
     Mpz rho_val;              // statistical-ZK mask for the quotient commitment
+    Mpz rho_c_val;            // ord * <H(x), rho> (blinded-key variant only)
     std::vector<Mpz> four_sq; // [a_1, a_2, a_3, a_4]
 
     // Commitments
-    QFI Ccomm; // C = g_1^{ip_scaled}
+    QFI Ccomm; // C = g_1^{ip_scaled}, times g_2^{rho_c_val} in the blinded-key variant
 
     // Sub-proofs
     std::optional<PoEVecProof> poevec_proof; // Step 1
@@ -77,14 +93,16 @@ class eVRF
 
     // Protected constructor: borrows pre-existing tables and gen_list (does not own them)
     eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
-         const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen,
-         std::vector<QFI *> &shared_tab1, std::vector<QFI *> &shared_tab2, std::shared_ptr<PoEVecSetup> shared_setup);
+         const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<Mpz> &rho,
+         const std::vector<size_t> &max_bitlen, std::vector<QFI *> &shared_tab1, std::vector<QFI *> &shared_tab2,
+         std::shared_ptr<PoEVecSetup> shared_setup);
 
   public:
     // quad_gen: [g_1, g_2, g_3, g_4, g_constraint] (5 generators for ZKQuad2)
-    // k: secret key vector
+    // k: secret key vector; rho: key-blinding exponents (required iff params.blinded_key)
     eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
-         const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen);
+         const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen,
+         const std::vector<Mpz> &rho = {});
     ~eVRF();
 
     // hx: H(x) hash values, wec: Y_ec = g_ec^{F_k(x)}
@@ -116,15 +134,18 @@ class BatchEVRF
     QFI gc;
     std::vector<QFI> quad_gen;
     std::vector<Mpz> k;
+    std::vector<Mpz> rho;
     std::vector<size_t> max_bitlen;
 
     void save_setup_file(const std::string &path) const;
     void load_setup_file(const std::string &path);
 
   public:
+    // rho: key-blinding exponents (required iff params.blinded_key)
     BatchEVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
               const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen,
-              size_t batch_size, const std::string &setup_file = {}, bool load_setup = false);
+              size_t batch_size, const std::string &setup_file = {}, bool load_setup = false,
+              const std::vector<Mpz> &rho = {});
     ~BatchEVRF();
 
     void prove(RandGen &randgen, const std::vector<std::vector<Mpz>> &hx_vec, const ECGroup &EC,

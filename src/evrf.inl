@@ -60,6 +60,19 @@ inline std::vector<size_t> evrf_exponent_bit_bounds(const eVRFParams &params, co
     max_assign(g2_witness_max, q_max);
     Mpz g2_max = response_bound(g2_witness_max);
     max_assign(g2_max, mask_max);
+    if (params.blinded_key)
+    {
+        // Blinded-key variant: g_2 also carries rho_i < 2^KEY_BLIND_BITS in the key,
+        // rho_C = p * <h, rho> in C and in the PoEVec quotient, and the ZKQuad2
+        // response for the rho_C coordinate.
+        Mpz rho_c_max(1ul);
+        Mpz::mulby2k(rho_c_max, rho_c_max, KEY_BLIND_BITS);
+        Mpz::sub(rho_c_max, rho_c_max, one);
+        Mpz::mul(rho_c_max, rho_c_max, q_max);
+        Mpz::mul(rho_c_max, rho_c_max, Mpz(static_cast<unsigned long>(params.n)));
+        Mpz::mul(rho_c_max, rho_c_max, params.p);
+        max_assign(g2_max, response_bound(rho_c_max));
+    }
     Mpz g34_max = response_bound(q_max);
     max_assign(g34_max, mask_max);
 
@@ -103,12 +116,50 @@ inline std::vector<size_t> evrf_exponent_bit_bounds(const eVRFParams &params, co
     return {g1_max.nbits(), g2_max.nbits(), g34_max.nbits(), g34_max.nbits(), auxiliary_max.nbits()};
 }
 
+inline void evrf_check_key_blinding(const eVRFParams &params, const std::vector<Mpz> &k, const std::vector<Mpz> &rho)
+{
+    if (!params.blinded_key)
+    {
+        if (!rho.empty())
+            throw std::invalid_argument("eVRF: rho must be empty unless params.blinded_key is set");
+        return;
+    }
+    if (rho.size() != k.size())
+        throw std::invalid_argument("eVRF: rho must have the same dimension as k");
+    for (const Mpz &v : rho)
+    {
+        if (v < 0L || v.nbits() > KEY_BLIND_BITS)
+            throw std::invalid_argument("eVRF: rho_i must lie in [0, 2^KEY_BLIND_BITS)");
+    }
+}
+
+inline std::vector<QFI> evrf_key_commitments(const ClassGroup &C, const std::vector<QFI> &quad_gen,
+                                             const std::vector<Mpz> &k, const std::vector<Mpz> &rho,
+                                             const std::vector<size_t> &max_bitlen, const std::vector<QFI *> &tab1,
+                                             const std::vector<QFI *> &tab2)
+{
+    std::vector<QFI> K(k.size());
+    for (size_t i = 0; i < k.size(); ++i)
+    {
+        BICYCL::nupow_fast(C, K[i], quad_gen[0], k[i], max_bitlen[0], BICYCL::TABLE_W, tab1[0], tab2[0]);
+        if (!rho.empty())
+        {
+            QFI blind;
+            BICYCL::nupow_fast(C, blind, quad_gen[1], rho[i], max_bitlen[1], BICYCL::TABLE_W, tab1[1], tab2[1]);
+            C.nucomp(K[i], K[i], blind);
+        }
+    }
+    return K;
+}
+
 // Constructor (owns tables)
 inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
-                  const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen)
-    : params(params), Cl(C), gc(gc), quad_gen(quad_gen), wec(EC), k(k),
+                  const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen,
+                  const std::vector<Mpz> &rho)
+    : params(params), Cl(C), gc(gc), quad_gen(quad_gen), wec(EC), k(k), rho(rho),
       gc_max_bitlen(max_bitlen.empty() ? 0 : max_bitlen[0]), quad_max_bitlen(max_bitlen), owns_tables_(true)
 {
+    evrf_check_key_blinding(params, k, rho);
     size_t tab_size = 1ULL << BICYCL::TABLE_W;
     quad_tab1.resize(quad_gen.size());
     quad_tab2.resize(quad_gen.size());
@@ -122,9 +173,25 @@ inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup 
     }
 
     // Step 1: PoEVec with base=g_1, multipliers=k
-    poevec_proof.emplace(C, gc, k, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
-    // Step 3: ZKQuad2 — m=4 commitments, nt={1, 4, 2, 1}
-    quad2_proof.emplace(C, quad_gen, max_bitlen, std::vector<size_t>{1, 4, 2, 1}, quad_tab1, quad_tab2);
+    if (params.blinded_key)
+    {
+        // Bases K_i = g_1^{k_i} g_2^{rho_i}, padded and folded as in BatchEVRF
+        auto setup = std::make_shared<PoEVecSetup>();
+        setup->gen_list = evrf_key_commitments(C, quad_gen, k, rho, max_bitlen, quad_tab1, quad_tab2);
+        size_t padded_size = (k.size() + BICYCL::MSM_C - 1) / BICYCL::MSM_C * BICYCL::MSM_C;
+        setup->gen_list.resize(padded_size, C.one());
+        RandGen setup_randgen;
+        msm_delegation_precomp(C, setup_randgen, setup->gen_list, setup->G_hat, setup->r_delegation);
+        poevec_proof.emplace(C, gc, k, setup, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
+        poevec_proof->set_key_blinding(quad_gen[1], rho, max_bitlen[1], quad_tab1[1], quad_tab2[1]);
+    }
+    else
+    {
+        poevec_proof.emplace(C, gc, k, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
+    }
+    // Step 3: ZKQuad2 — m=4 commitments, nt={1, 4, 2, 1} (first arity 2 in the blinded-key variant)
+    quad2_proof.emplace(C, quad_gen, max_bitlen,
+                        std::vector<size_t>{params.blinded_key ? 2u : 1u, 4, 2, 1}, quad_tab1, quad_tab2);
     // Step 4: PoLink — link g_1 coordinate of a g_1/g_2 commitment to the EC output
     link_proof.emplace(C, quad_gen[0], quad_gen[1], EC, std::vector<size_t>{max_bitlen[0], max_bitlen[1]},
                        std::vector<QFI *>{quad_tab1[0], quad_tab1[1]},
@@ -133,17 +200,21 @@ inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup 
 
 // Constructor (borrows shared tables and setup, does not own them)
 inline eVRF::eVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
-                  const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen,
-                  std::vector<QFI *> &shared_tab1, std::vector<QFI *> &shared_tab2,
-                  std::shared_ptr<PoEVecSetup> shared_setup_ptr)
-    : params(params), Cl(C), gc(gc), quad_gen(quad_gen), wec(EC), k(k),
+                  const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<Mpz> &rho,
+                  const std::vector<size_t> &max_bitlen, std::vector<QFI *> &shared_tab1,
+                  std::vector<QFI *> &shared_tab2, std::shared_ptr<PoEVecSetup> shared_setup_ptr)
+    : params(params), Cl(C), gc(gc), quad_gen(quad_gen), wec(EC), k(k), rho(rho),
       gc_max_bitlen(max_bitlen.empty() ? 0 : max_bitlen[0]), quad_max_bitlen(max_bitlen), quad_tab1(shared_tab1), quad_tab2(shared_tab2),
       owns_tables_(false)
 {
+    evrf_check_key_blinding(params, k, rho);
     // Step 1: PoEVec with base=g_1, multipliers=k (use pre-computed setup)
     poevec_proof.emplace(C, gc, k, shared_setup_ptr, gc_max_bitlen, quad_tab1[0], quad_tab2[0]);
-    // Step 3: ZKQuad2 — m=4 commitments, nt={1, 4, 2, 1}
-    quad2_proof.emplace(C, quad_gen, max_bitlen, std::vector<size_t>{1, 4, 2, 1}, quad_tab1, quad_tab2);
+    if (params.blinded_key)
+        poevec_proof->set_key_blinding(quad_gen[1], rho, max_bitlen[1], quad_tab1[1], quad_tab2[1]);
+    // Step 3: ZKQuad2 — m=4 commitments, nt={1, 4, 2, 1} (first arity 2 in the blinded-key variant)
+    quad2_proof.emplace(C, quad_gen, max_bitlen,
+                        std::vector<size_t>{params.blinded_key ? 2u : 1u, 4, 2, 1}, quad_tab1, quad_tab2);
     // Step 4: PoLink — link g_1 coordinate of a g_1/g_2 commitment to the EC output
     link_proof.emplace(C, quad_gen[0], quad_gen[1], EC, std::vector<size_t>{max_bitlen[0], max_bitlen[1]},
                        std::vector<QFI *>{quad_tab1[0], quad_tab1[1]},
@@ -189,6 +260,18 @@ inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGr
 
     // Compute C = g_1^{ip_scaled}
     BICYCL::nupow_fast(Cl, Ccomm, gc, ip_scaled, gc_max_bitlen, BICYCL::TABLE_W, quad_tab1[0], quad_tab2[0]);
+    if (params.blinded_key)
+    {
+        // Blinded-key variant: C = prod_i K_i^{ord*h_i} = g_1^{ip_scaled} g_2^{rho_c}, rho_c = ord * <H(x), rho>
+        Mpz rho_ip(0ul);
+        for (size_t i = 0; i < hx.size(); ++i)
+            Mpz::addmul(rho_ip, hx[i], rho[i]);
+        Mpz::mul(rho_c_val, ord, rho_ip);
+        QFI g2rho_c;
+        BICYCL::nupow_fast(Cl, g2rho_c, quad_gen[1], rho_c_val, quad_max_bitlen[1], BICYCL::TABLE_W, quad_tab1[1],
+                           quad_tab2[1]);
+        Cl.nucomp(Ccomm, Ccomm, g2rho_c);
+    }
 
     // PoEVec exponents: ord * H(x)_i for each i
     std::vector<Mpz> pohp_x(hx.size());
@@ -264,13 +347,17 @@ inline void eVRF::prove(RandGen &randgen, const std::vector<Mpz> &hx, const ECGr
     // ---- Step 3: ZKQuad2 ----
     // Commitments:
     //   t=0: X_0 = g_1^s (= C, where s = ip_scaled), n_0=1
+    //        (blinded-key variant: X_0 = g_1^s g_2^{rho_c}, n_0=2; rho_c has no quadratic coefficient)
     //   t=1: X_1 = g_1^{a1} g_2^{a2} g_3^{a3} g_4^{a4}, n_1=4
     //   t=2: X_2 = g_1^d g_2^rho, n_2=2
     //   t=3: X_3 = g_1^1 (dummy, known value), n_3=1
 
     // Witness values x[t][j]
     std::vector<std::vector<Mpz>> quad_x(4);
-    quad_x[0] = {ip_scaled}; // s
+    if (params.blinded_key)
+        quad_x[0] = {ip_scaled, rho_c_val}; // s, rho_c
+    else
+        quad_x[0] = {ip_scaled}; // s
     quad_x[1] = four_sq;     // a_1, a_2, a_3, a_4
     quad_x[2] = {d_val, rho_val}; // d, rho
     quad_x[3] = {Mpz(1ul)};  // dummy = 1
@@ -373,7 +460,7 @@ inline void BatchEVRF::save_setup_file(const std::string &path) const
     if (!out)
         throw std::runtime_error("could not open eVRF setup cache for writing: " + temporary_path);
 
-    out << "LWR_EVRF_BATCH_SETUP_V1\n";
+    out << (params.blinded_key ? "LWR_EVRF_BATCH_SETUP_V1_BLINDED\n" : "LWR_EVRF_BATCH_SETUP_V1\n");
     out << TABLE_W << ' ' << params.n << ' ' << params.stat_sec_bits << '\n';
     out << params.p << '\n' << params.q << '\n' << Cl.discriminant() << '\n';
     write_setup_qfi(out, gc);
@@ -385,6 +472,13 @@ inline void BatchEVRF::save_setup_file(const std::string &path) const
     out << k.size() << '\n';
     for (const Mpz &v : k)
         out << v << '\n';
+
+    if (params.blinded_key)
+    {
+        out << rho.size() << '\n';
+        for (const Mpz &v : rho)
+            out << v << '\n';
+    }
 
     out << max_bitlen.size() << '\n';
     for (size_t v : max_bitlen)
@@ -424,7 +518,8 @@ inline void BatchEVRF::load_setup_file(const std::string &path)
     std::string magic;
     size_t cached_table_w, cached_n, cached_stat_sec_bits;
     in >> magic >> cached_table_w >> cached_n >> cached_stat_sec_bits;
-    require_setup(magic == "LWR_EVRF_BATCH_SETUP_V1", "unsupported cache format");
+    require_setup(magic == (params.blinded_key ? "LWR_EVRF_BATCH_SETUP_V1_BLINDED" : "LWR_EVRF_BATCH_SETUP_V1"),
+                  "unsupported cache format or key variant");
     require_setup(cached_table_w == TABLE_W, "TABLE_W differs");
     require_setup(cached_n == params.n, "vector dimension differs");
     require_setup(cached_stat_sec_bits == params.stat_sec_bits, "statistical security parameter differs");
@@ -448,6 +543,18 @@ inline void BatchEVRF::load_setup_file(const std::string &path)
         Mpz cached;
         in >> cached;
         require_setup(cached == v, "secret key differs");
+    }
+
+    if (params.blinded_key)
+    {
+        in >> count;
+        require_setup(count == rho.size(), "key-blinding length differs");
+        for (const Mpz &v : rho)
+        {
+            Mpz cached;
+            in >> cached;
+            require_setup(cached == v, "key blinding differs");
+        }
     }
 
     in >> count;
@@ -489,9 +596,11 @@ inline void BatchEVRF::load_setup_file(const std::string &path)
 inline BatchEVRF::BatchEVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
                             const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k,
                             const std::vector<size_t> &max_bitlen, size_t batch_size,
-                            const std::string &setup_file, bool load_setup)
-    : num_generators(quad_gen.size()), params(params), Cl(C), gc(gc), quad_gen(quad_gen), k(k), max_bitlen(max_bitlen)
+                            const std::string &setup_file, bool load_setup, const std::vector<Mpz> &rho)
+    : num_generators(quad_gen.size()), params(params), Cl(C), gc(gc), quad_gen(quad_gen), k(k), rho(rho),
+      max_bitlen(max_bitlen)
 {
+    evrf_check_key_blinding(params, k, rho);
     if (load_setup && setup_file.empty())
         throw std::invalid_argument("BatchEVRF: --load-setup requires a cache file");
     if (load_setup)
@@ -514,10 +623,19 @@ inline BatchEVRF::BatchEVRF(const eVRFParams &params, const ECGroup &EC, const C
 
         // Compute shared setup for PoEVec (gen_list, G_hat, r_delegation).
         shared_setup = std::make_shared<PoEVecSetup>();
-        shared_setup->gen_list.resize(k.size());
-        for (size_t i = 0; i < k.size(); ++i)
-            BICYCL::nupow_fast(C, shared_setup->gen_list[i], gc, k[i], gc_max_bitlen, BICYCL::TABLE_W,
-                               shared_tab1[0], shared_tab2[0]);
+        if (params.blinded_key)
+        {
+            // K_i = g_1^{k_i} g_2^{rho_i}
+            shared_setup->gen_list =
+                evrf_key_commitments(C, quad_gen, k, rho, max_bitlen, shared_tab1, shared_tab2);
+        }
+        else
+        {
+            shared_setup->gen_list.resize(k.size());
+            for (size_t i = 0; i < k.size(); ++i)
+                BICYCL::nupow_fast(C, shared_setup->gen_list[i], gc, k[i], gc_max_bitlen, BICYCL::TABLE_W,
+                                   shared_tab1[0], shared_tab2[0]);
+        }
 
         size_t padded_size = (k.size() + BICYCL::MSM_C - 1) / BICYCL::MSM_C * BICYCL::MSM_C;
         shared_setup->gen_list.resize(padded_size, C.one());
@@ -534,7 +652,7 @@ inline BatchEVRF::BatchEVRF(const eVRFParams &params, const ECGroup &EC, const C
     for (size_t i = 0; i < batch_size; ++i)
     {
         instances.push_back(std::unique_ptr<eVRF>(
-            new eVRF(params, EC, C, gc, quad_gen, k, max_bitlen, shared_tab1, shared_tab2, shared_setup)));
+            new eVRF(params, EC, C, gc, quad_gen, k, rho, max_bitlen, shared_tab1, shared_tab2, shared_setup)));
     }
 }
 

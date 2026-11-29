@@ -132,7 +132,8 @@ void run_experiment(const ExperimentConfig &config, const BICYCL::ECGroup &EC, c
 
 void run_batch_experiment(const ExperimentConfig &config, const BICYCL::ECGroup &EC, const BICYCL::ClassGroup &Cl,
                           const BICYCL::QFI &g, const std::vector<BICYCL::QFI> &quad_gen, BICYCL::RandGen &randgen,
-                          size_t batch_size = 10, const std::string &setup_file = {}, bool load_setup = false)
+                          size_t batch_size = 10, const std::string &setup_file = {}, bool load_setup = false,
+                          bool blinded_key = false)
 {
     BICYCL::Mpz p = EC.order();
     size_t p_bits = p.nbits();
@@ -143,15 +144,27 @@ void run_batch_experiment(const ExperimentConfig &config, const BICYCL::ECGroup 
     BICYCL::Mpz::mulby2k(q, p, q_bits_diff);
 
     std::cout << "\n>>> Running Batch Experiment: " << config.name << " (batch_size=" << batch_size << ") <<<\n"
-              << "Parameters: n=" << config.n << ", q (" << q.nbits() << " bits) = p * 2^" << q_bits_diff << "\n";
+              << "Parameters: n=" << config.n << ", q (" << q.nbits() << " bits) = p * 2^" << q_bits_diff << "\n"
+              << "Key variant: " << (blinded_key ? "blinded" : "unblinded") << "\n";
 
     size_t n = config.n;
-    BICYCL::eVRFParams params(n, p, q);
+    BICYCL::eVRFParams params(n, p, q, BICYCL::STAT_SEC_BITS, blinded_key);
 
     // Secret key (same for all instances)
     std::vector<BICYCL::Mpz> k(n);
     for (size_t i = 0; i < n; i++)
         k[i] = randgen.random_mpz(q);
+
+    // Key-blinding exponents (blinded-key variant only)
+    std::vector<BICYCL::Mpz> rho;
+    if (blinded_key)
+    {
+        BICYCL::Mpz rho_bound(1ul);
+        BICYCL::Mpz::mulby2k(rho_bound, rho_bound, BICYCL::KEY_BLIND_BITS);
+        rho.resize(n);
+        for (size_t i = 0; i < n; i++)
+            rho[i] = randgen.random_mpz(rho_bound);
+    }
 
     std::vector<size_t> max_bitlen = BICYCL::evrf_exponent_bit_bounds(params, Cl);
     std::cout << "Dynamic max_bitlen: [";
@@ -161,7 +174,7 @@ void run_batch_experiment(const ExperimentConfig &config, const BICYCL::ECGroup 
 
     // ---- Setup (shared across all instances) ----
     auto t0 = std::chrono::high_resolution_clock::now();
-    BICYCL::BatchEVRF batch(params, EC, Cl, g, quad_gen, k, max_bitlen, batch_size, setup_file, load_setup);
+    BICYCL::BatchEVRF batch(params, EC, Cl, g, quad_gen, k, max_bitlen, batch_size, setup_file, load_setup, rho);
     auto t1 = std::chrono::high_resolution_clock::now();
     std::cout << "BatchEVRF setup (" << (load_setup ? "loaded" : "computed") << "): "
               << std::chrono::duration<double>(t1 - t0).count() << " s" << std::endl;
@@ -236,6 +249,7 @@ int main(int argc, char **argv)
 
     std::string setup_file;
     bool load_setup = false;
+    bool blinded_key = false;
     for (int i = 1; i < argc; ++i)
     {
         std::string option(argv[i]);
@@ -244,9 +258,13 @@ int main(int argc, char **argv)
             setup_file = argv[++i];
             load_setup = option == "--load-setup";
         }
+        else if (option == "--blinded")
+        {
+            blinded_key = true;
+        }
         else if (option == "--help")
         {
-            std::cout << "Usage: evrf_demo [--save-setup FILE | --load-setup FILE]\n";
+            std::cout << "Usage: evrf_demo [--blinded] [--save-setup FILE | --load-setup FILE]\n";
             return 0;
         }
         else
@@ -298,7 +316,7 @@ int main(int argc, char **argv)
     for (const auto &config : experiments)
     {
         // run_experiment(config, EC, Cl, g, quad_gen, randgen);
-        run_batch_experiment(config, EC, Cl, g, quad_gen, randgen, 1000, setup_file, load_setup);
+        run_batch_experiment(config, EC, Cl, g, quad_gen, randgen, 1000, setup_file, load_setup, blinded_key);
     }
 
     std::cout << "\nAll experiments completed successfully.\n";

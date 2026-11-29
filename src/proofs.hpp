@@ -50,6 +50,12 @@ class PoEVecProof
     QFI *tab1, *tab2;  // for nupow with precomputation
     size_t max_bitlen; // for nupow with precomputation
 
+    // Optional key blinding: g_i = gen^{k_i} * blind_gen^{rho_i} (rho empty if unblinded)
+    QFI blind_gen;
+    std::vector<Mpz> rho;
+    QFI *blind_tab1 = nullptr, *blind_tab2 = nullptr;
+    size_t blind_max_bitlen = 0;
+
     // MSM Delegation state
     MSMHint msm_hint;
 
@@ -60,6 +66,9 @@ class PoEVecProof
     PoEVecProof(const ClassGroup &C, const QFI &gen, const std::vector<Mpz> &k,
                 std::shared_ptr<PoEVecSetup> precomp_setup, const size_t max_bitlen, QFI *precomp_tab1,
                 QFI *precomp_tab2);
+    // Use blinded bases g_i = gen^{k_i} * blind_gen^{rho_i}; the setup must already hold them.
+    void set_key_blinding(const QFI &blind_gen, const std::vector<Mpz> &rho, size_t blind_max_bitlen,
+                          QFI *blind_tab1, QFI *blind_tab2);
     void prove(const std::vector<Mpz> &x, const QFI &u, const QFI &w);
     // Optimized path for callers that already know sum_i k_i*x_i.
     void prove(const std::vector<Mpz> &x, const QFI &u, const QFI &w, const Mpz &sum_kx);
