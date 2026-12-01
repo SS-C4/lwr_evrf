@@ -613,6 +613,7 @@ inline BatchEVRF::BatchEVRF(const eVRFParams &params, const ECGroup &EC, const C
         shared_tab1.resize(num_generators);
         shared_tab2.resize(num_generators);
 
+        auto table_t0 = std::chrono::high_resolution_clock::now();
         for (size_t i = 0; i < num_generators; ++i)
         {
             shared_tab1[i] = new BICYCL::QFI[tab_size];
@@ -620,6 +621,8 @@ inline BatchEVRF::BatchEVRF(const eVRFParams &params, const ECGroup &EC, const C
             size_t mbl = (i < max_bitlen.size()) ? max_bitlen[i] : gc_max_bitlen;
             BICYCL::nupow_precomp(C, shared_tab1[i], shared_tab2[i], quad_gen[i], mbl);
         }
+        table_setup_seconds =
+            std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - table_t0).count();
 
         // Compute shared setup for PoEVec (gen_list, G_hat, r_delegation).
         shared_setup = std::make_shared<PoEVecSetup>();

@@ -1,4 +1,8 @@
-"""Measure TABLE_W's effect on setup and amortized prover time."""
+"""Measure TABLE_W's effect on table precomputation time and amortized prover time.
+
+Setup is always recomputed (never loaded from a cache) so that the fixed-base
+table time, reported separately from key-dependent setup, is measured.
+"""
 
 import math
 
@@ -26,13 +30,13 @@ def main() -> None:
     with exact_replacements([batch_size_replacement(batch_size)]):
         for table_w in (8, 10, 12, 13):
             with exact_replacements([(ops, "inline size_t TABLE_W = 12;", f"inline size_t TABLE_W = {table_w};")]):
-                setup_file = ROOT / "results" / f"precomputation_table_w_{table_w}.cache"
-                output = run_demo(f"precomputation_batch_{batch_size}_table_w_{table_w}.txt", threads=1, setup_file=setup_file, load_setup=setup_file.exists())
+                output = run_demo(f"precomputation_batch_{batch_size}_table_w_{table_w}.txt", threads=1)
             rows.append({
                 "batch_size": batch_size,
                     "table_w": table_w,
                     "table_elements_per_table": 2 ** table_w,
                     "estimated_precomp_bytes": estimated_precomp_bytes(table_w),
+                    "table_seconds": value(output, r"Fixed-base tables: ([0-9.eE+-]+) s"),
                     "setup_seconds": value(output, r"BatchEVRF setup \((?:computed|loaded)\): ([0-9.eE+-]+) s"),
                 "prover_seconds_per_instance": batch_time(output, "prove", batch_size),
                 "verifier_seconds_per_instance": batch_time(output, "verify", batch_size),

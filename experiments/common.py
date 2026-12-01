@@ -62,7 +62,7 @@ def build_demo() -> None:
     )
 
 
-def run_demo(output_name: str, *, threads: int | None = None, setup_file: Path | None = None, load_setup: bool = False, blinded: bool = False) -> str:
+def run_demo(output_name: str, *, threads: int | None = None, setup_file: Path | None = None, load_setup: bool = False, unblinded: bool = False) -> str:
     if not DEMO.exists():
         raise SystemExit("Missing build/evrf_demo; configure and build the project first.")
     # Rebuild while temporary source substitutions are active.  CMake tracks
@@ -72,19 +72,30 @@ def run_demo(output_name: str, *, threads: int | None = None, setup_file: Path |
     if threads is not None:
         env["OMP_NUM_THREADS"] = str(threads)
     command = [str(DEMO)]
-    if blinded:
-        command.append("--blinded")
+    if unblinded:
+        command.append("--unblinded")
     if setup_file is not None:
         command.extend(["--load-setup" if load_setup else "--save-setup", str(setup_file)])
-    try:
-        completed = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, check=True)
-    except subprocess.CalledProcessError as error:
-        diagnostic = (error.stdout or "") + (error.stderr or "")
-        (RESULTS / output_name).write_text(diagnostic)
-        raise RuntimeError(
-            f"evrf_demo failed with return code {error.returncode}; output was saved to "
-            f"{RESULTS / output_name}\n{diagnostic}"
-        ) from error
+    # The go-lfs four-square solver (txaty/lfs v0.1.0) has a data race: it returns shared
+    # big.Ints to a sync.Pool while sibling goroutines may still read them, which surfaces
+    # as "panic: underflow" (SIGABRT). Retry only that failure; timings are taken from the
+    # successful run, and each crashed run's output is kept for inspection.
+    max_attempts = 3
+    for attempt in range(1, max_attempts + 1):
+        try:
+            completed = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, check=True)
+            break
+        except subprocess.CalledProcessError as error:
+            diagnostic = (error.stdout or "") + (error.stderr or "")
+            if "panic: underflow" in diagnostic and attempt < max_attempts:
+                (RESULTS / f"{output_name}.lfs_crash_{attempt}").write_text(diagnostic)
+                print(f"evrf_demo hit the go-lfs race (attempt {attempt}); retrying", flush=True)
+                continue
+            (RESULTS / output_name).write_text(diagnostic)
+            raise RuntimeError(
+                f"evrf_demo failed with return code {error.returncode}; output was saved to "
+                f"{RESULTS / output_name}\n{diagnostic}"
+            ) from error
     output = completed.stdout + completed.stderr
     (RESULTS / output_name).write_text(output)
     return output

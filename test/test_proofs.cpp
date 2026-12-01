@@ -219,7 +219,7 @@ TEST_F(ClassGroupFixture, eVRFProof)
     BICYCL::Mpz q;
     BICYCL::Mpz::mulby2k(q, p, 94); // q = p * 2^94 (approx 256 + 94 = 350 bits)
 
-    BICYCL::eVRFParams params(n, p, q);
+    BICYCL::eVRFParams params(n, p, q, BICYCL::STAT_SEC_BITS, false); // optimized (unblinded) variant
 
     // ---- Generators ----
     // g_1 = gc (main generator), g_2..g_4 for four-square, g_5 = constraint

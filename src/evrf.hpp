@@ -1,6 +1,7 @@
 #ifndef EVRF_HPP
 #define EVRF_HPP
 
+#include <chrono>
 #include <optional>
 
 #include "bicycl.hpp"
@@ -19,9 +20,10 @@ struct eVRFParams
     Mpz p;             // EC group order / LWR output modulus
     Mpz q;             // Key modulus / rounding modulus (k in Z_q, q multiple of p)
     size_t stat_sec_bits; // Statistical security parameter for RLC checks
-    bool blinded_key;     // Blinded-key variant: K_i = g_1^{k_i} g_2^{rho_i}
+    bool blinded_key;     // true (main construction): K_i = g_1^{k_i} g_2^{rho_i};
+                          // false (optimized variant, needs key-relation hardness): K_i = g_1^{k_i}
 
-    eVRFParams(size_t n, const Mpz &p, const Mpz &q, size_t stat_sec_bits = STAT_SEC_BITS, bool blinded_key = false)
+    eVRFParams(size_t n, const Mpz &p, const Mpz &q, size_t stat_sec_bits = STAT_SEC_BITS, bool blinded_key = true)
         : n(n), p(p), q(q), stat_sec_bits(stat_sec_bits), blinded_key(blinded_key)
     {
     }
@@ -44,17 +46,17 @@ std::vector<QFI> evrf_key_commitments(const ClassGroup &C, const std::vector<QFI
 //   F_k(x) = floor(ord * <H(x), k> / q) mod ord
 //   ord = EC group order, H(x) hash to Z_q^n, k in Z_q^n
 //
-// Protocol:
-//   1. PoHP (PoEVec): prove C = g_1^{ord * <H(x), k>}
+// Protocol (main construction, params.blinded_key = true):
+//   0. Key: K_i = g_1^{k_i} g_2^{rho_i} with rho_i < 2^KEY_BLIND_BITS
+//   1. PoHP (PoEVec): prove C = g_1^s g_2^{rho_C}, s = ord * <H(x), k>, rho_C = ord * <H(x), rho>
 //   2. Four-square decomposition: a_1^2+a_2^2+a_3^2+a_4^2 = r*(q-1-r)
-//      where r = (ord * <H(x), k>) mod q
+//      where r = s mod q
 //   3. ZKQuad2: prove the quadratic relation over commitments
-//      X_0 = C, X_1 = prod g_j^{a_j}, X_2 = g_1^d g_2^rho, X_3 = g_1^1 (dummy)
+//      X_0 = C (arity 2, witness (s, rho_C)), X_1 = prod g_j^{a_j}, X_2 = g_1^d g_2^rho, X_3 = g_1^1 (dummy)
 //   4. PoLink: link the first coordinate d of X_2 to Y_ec = g_ec^d
 //
-// Blinded-key variant (params.blinded_key): the key is K_i = g_1^{k_i} g_2^{rho_i} with
-// rho_i < 2^KEY_BLIND_BITS, so C = g_1^s g_2^{rho_C} with rho_C = ord * <H(x), rho>, and
-// X_0 has arity 2 with witness (s, rho_C).
+// Optimized variant (params.blinded_key = false; additionally assumes key-relation hardness):
+// the key is K_i = g_1^{k_i}, so C = g_1^s and X_0 has arity 1 with witness (s).
 class eVRF
 {
   protected:
@@ -141,6 +143,9 @@ class BatchEVRF
     void load_setup_file(const std::string &path);
 
   public:
+    // Wall-clock time of the fixed-base table precomputation alone (0 if the setup was loaded).
+    double table_setup_seconds = 0.0;
+
     // rho: key-blinding exponents (required iff params.blinded_key)
     BatchEVRF(const eVRFParams &params, const ECGroup &EC, const ClassGroup &C, const QFI &gc,
               const std::vector<QFI> &quad_gen, const std::vector<Mpz> &k, const std::vector<size_t> &max_bitlen,

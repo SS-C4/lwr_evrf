@@ -1,7 +1,7 @@
-"""Single-thread timing of the blinded-key variant at the two discriminant sizes.
+"""Single-thread timing of the optimized (unblinded-key) variant at the two discriminant sizes.
 
 Uses the same batch size, table width, and thread count as discriminant.py, so
-the results are directly comparable with the main construction.
+the results are directly comparable with the main (blinded-key) construction.
 """
 
 from common import DEFAULT_BATCH_SIZE, ROOT, batch_size_replacement, batch_time, exact_replacements, run_demo, value, write_csv, ensure_results
@@ -15,8 +15,8 @@ def main() -> None:
     with exact_replacements([batch_size_replacement(batch_size)]):
         for bits in (1827, 3072):
             with exact_replacements([(demo, "size_t disc_bitlength = 3072u;", f"size_t disc_bitlength = {bits}u;")]):
-                setup_file = ROOT / "results" / f"blinded_{bits}.cache"
-                output = run_demo(f"blinded_batch_{batch_size}_{bits}.txt", threads=1, setup_file=setup_file, load_setup=setup_file.exists(), blinded=True)
+                setup_file = ROOT / "results" / f"optimized_{bits}.cache"
+                output = run_demo(f"optimized_batch_{batch_size}_{bits}.txt", threads=1, setup_file=setup_file, load_setup=setup_file.exists(), unblinded=True)
             rows.append({
                 "batch_size": batch_size,
                 "discriminant_bits": bits,
@@ -24,7 +24,7 @@ def main() -> None:
                 "prover_seconds_per_instance": batch_time(output, "prove", batch_size),
                 "verifier_seconds_per_instance": batch_time(output, "verify", batch_size),
             })
-    write_csv("blinded.csv", rows[0].keys(), rows)
+    write_csv("optimized.csv", rows[0].keys(), rows)
 
 
 if __name__ == "__main__":

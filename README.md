@@ -44,11 +44,12 @@ measurement.
 ./build/evrf_demo
 ```
 
-Pass `--blinded` to run the blinded-key variant (see
-[Blinded-key variant](#blinded-key-variant)) instead of the main construction:
+The default is the main construction, which uses blinded key commitments
+$K_i = g_1^{k_i} g_2^{\rho_i}$. Pass `--unblinded` to run the optimized variant
+(see [Optimized variant](#optimized-variant-unblinded-keys)) instead:
 
 ```bash
-./build/evrf_demo --blinded
+./build/evrf_demo --unblinded
 ```
 
 The expensive shared `BatchEVRF` setup can optionally be cached.  Saving a
@@ -64,10 +65,10 @@ format all match.
 
 The default invocation does not read or write a cache.  The cache contains
 setup material only; fresh inputs and proofs are still generated on every run.
-A blinded-key cache uses its own format and also stores the key-blinding
-exponents, so main-construction and blinded-key caches are not
-interchangeable; pass `--blinded` together with `--save-setup`/`--load-setup`
-to use one.
+A main-construction (blinded-key) cache also stores the key-blinding
+exponents and uses its own format, so main-construction and optimized-variant
+caches are not interchangeable; pass `--unblinded` together with
+`--save-setup`/`--load-setup` to use an optimized-variant cache.
 
 ### Run Tests
 
@@ -81,7 +82,7 @@ ctest --test-dir build --output-on-failure
 # One test group
 ./build/lwr_evrf_tests --gtest_filter="*PoLinkProof"
 
-# End-to-end eVRF tests (main construction and blinded-key variant)
+# End-to-end eVRF tests (optimized variant: eVRFProof; main construction: eVRFProofBlindedKey)
 ./build/lwr_evrf_tests --gtest_filter="*eVRFProof*"
 
 # List test names without running them
@@ -129,15 +130,17 @@ python3 experiments/parallelism.py      # OMP threads 1, 2, 4, 6, 8, 10, 12; bat
 python3 experiments/precomputation.py   # TABLE_W = 8, 10, 12, 13; batch size 1000
 python3 experiments/batching.py         # batch sizes 1, 4, 16, 64, 256, 1024
 python3 experiments/discriminant.py     # 1827/3072-bit discriminants; batch size 1000
-python3 experiments/blinded.py          # blinded-key variant; 1827/3072-bit discriminants; batch size 1000
+python3 experiments/optimized.py        # optimized (unblinded-key) variant; 1827/3072-bit discriminants; batch size 1000
 ```
 
 Each script leaves its `.txt` timing output, `.csv` measurements, and (when
 Matplotlib is installed) `.png` plot in `results/`.  These experiments are
 slow and should be run separately on the machine used for the artifact
 measurements.  Where parameters are shared, the scripts reuse setup caches in
-`results/`; caches are parameter-checked by `evrf_demo`.  The precomputation
-plot uses an estimated full table size in MiB.  The scripts require a
+`results/`; caches are parameter-checked by `evrf_demo`.  All scripts except `optimized.py` measure the main
+(blinded-key) construction.  The precomputation script always recomputes setup
+and reports the fixed-base table time separately from the key-dependent setup;
+its plot uses an estimated full table size in MiB.  The scripts require a
 configured build directory and preserve
 the repository's default values (`TABLE_W = 12`, batch size 1000, and a
 3072-bit discriminant).
@@ -163,38 +166,35 @@ $$F_k(x) = \lfloor (\text{ord} \cdot \langle H(x), k \rangle) / q \rfloor \bmod 
 To prove this statement in Zero-Knowledge without revealing $k$, the protocol executes in $4$ phases over an Unknown-Order Class Group ($CL$):
 
 1. **PoHP (Vector Proof of Exponentiation)**
-   The prover binds the inner product $s = \text{ord} \cdot \langle H(x), k \rangle$ into a class group commitment $C = g_1^s$. A `PoEVec` proof guarantees $C$ was formed correctly using the secret $k$ vector.
+   The verification key consists of blinded commitments $K_i = g_1^{k_i} g_2^{\rho_i}$ with $\rho_i \in [0, 2^{256})$ (`KEY_BLIND_BITS`). The prover binds the inner product $s = \text{ord} \cdot \langle H(x), k \rangle$ into the class group commitment $C = \prod_i K_i^{\text{ord} \cdot h_i} = g_1^s g_2^{\rho_C}$ with $\rho_C = \text{ord} \cdot \langle H(x), \rho \rangle$. A `PoEVec` proof guarantees $C$ was formed correctly from the verification key; the prover's common-base response is $g_1^{\sum_i k_i q_i} g_2^{\sum_i \rho_i q_i}$.
 
 2. **Four-Square Range Proof Decomposition**
    To compute the VRF output $d = \lfloor s/q \rfloor$, the prover isolates the remainder $r = s \bmod q$. To prove $r \in [0, q-1]$ strictly in Zero-Knowledge without bit-decomposition circuits, the prover invokes the native `go-lfs` multi-precision library to securely decompose $r(q-1-r)$ into four integers representing perfect squares:
    $$a_1^2 + a_2^2 + a_3^2 + a_4^2 = r(q-1-r)$$
 
 3. **ZKQuad2 (Quadratic Relations)**
-   The prover binds $s$, the squares $(a_1, a_2, a_3, a_4)$, and the blinded quotient pair $(d,\rho)$ into commitments with arities $(1,4,2,1)$. The rounding relation leaves every coefficient involving $\rho$ at zero; linear terms use a fixed $g_1^1$ dummy commitment:
+   The prover binds $(s, \rho_C)$, the squares $(a_1, a_2, a_3, a_4)$, and the blinded quotient pair $(d,\rho)$ into commitments with arities $(2,4,2,1)$. The rounding relation leaves every coefficient involving $\rho_C$ or $\rho$ at zero; linear terms use a fixed $g_1^1$ dummy commitment:
    $$a_1^2 + a_2^2 + a_3^2 + a_4^2 + s^2 - 2q \cdot s \cdot d + q^2 \cdot d^2 + q(q-1) \cdot d - (q-1) \cdot s = 0$$
 
 4. **PoLink (Cross-Group Proof of Equivalence)**
    Finally, the prover executes a Fiat-Shamir equivalent `PoLink` bridging the first coordinate of the blinded Class Group commitment $X_2 = g_1^d g_2^\rho$ and the Elliptic Curve output $w_{EC} = g_{EC}^{d \bmod p}$, mathematically guaranteeing the linked exponent and the protocol output are valid.
 
-### Blinded-key variant
+### Optimized variant (unblinded keys)
 
-In the main construction the verification key $K_i = g_1^{k_i}$ determines $k$
-information-theoretically, so security additionally relies on a key-relation
-assumption. The blinded-key variant (`eVRFParams::blinded_key`, `--blinded`)
-removes that assumption and relies on LWR pseudorandomness alone:
+The optimized variant (`eVRFParams::blinded_key = false`, `--unblinded`)
+publishes the key directly in the exponent, $K_i = g_1^{k_i}$. Its security
+additionally relies on a key-relation hardness assumption, since the
+verification key determines $k$ information-theoretically.
 
-- **Key generation** additionally samples $\rho_i \in [0, 2^{256})$
-  (`KEY_BLIND_BITS`) and publishes $K_i = g_1^{k_i} g_2^{\rho_i}$; $(k, \rho)$ is the secret key.
-- **PoHP**: $C = \prod_i K_i^{\text{ord} \cdot h_i} = g_1^s g_2^{\rho_C}$ with
-  $\rho_C = \text{ord} \cdot \langle H(x), \rho \rangle$, and the prover's
-  common-base response becomes $g_1^{\sum_i k_i q_i} g_2^{\sum_i \rho_i q_i}$.
-- **ZKQuad2**: the first commitment $X_0 = C$ has arity 2 with witness
-  $(s, \rho_C)$, giving arities $(2,4,2,1)$. The quadratic relation is
-  unchanged, since every coefficient involving $\rho_C$ is zero.
+- **Key generation** samples only $k$ and publishes $K_i = g_1^{k_i}$.
+- **PoHP**: $C = g_1^s$, and the prover's common-base response is the single
+  exponentiation $g_1^{\sum_i k_i q_i}$.
+- **ZKQuad2**: the first commitment $X_0 = C$ has arity 1 with witness $(s)$,
+  giving arities $(1,4,2,1)$.
 
-PoLink and the verifier's length-$n$ MSM are unchanged. The prover performs
-four extra fixed-base exponentiations on $g_2$, and the proof grows by one
-256-bit residue.
+PoLink and the verifier's length-$n$ MSM are unchanged. The prover saves four
+fixed-base exponentiations on $g_2$, and the proof shrinks by one 256-bit
+residue.
 
 
 ## Project Structure
